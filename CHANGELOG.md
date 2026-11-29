@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## [1.11.0] - pending release
+
+### Removed
+
+- **The plugin no longer sends a licence token.** The paid plugin tier that issued `AXON-` licence tokens is retired; Hosted Starter, a monthly subscription bought in the AxonFlow customer portal, is the paid Hosted plan and applies to the linked Hosted account. The hooks, `scripts/mcp-auth-headers.sh`, `.mcp.json` and the `config.toml` that `scripts/install-mcp-with-headers.sh` writes no longer carry `X-License-Token`, even when `AXONFLOW_LICENSE_TOKEN` is still exported or `~/.codex/axonflow.toml` still has a `license_token` line. The platform serves a request that still carries the header exactly as one without it, so older plugin versions keep working.
+- **`scripts/recover.sh apply-token` is retired.** It now explains the change, exits non-zero and writes nothing. `scripts/recover.sh verify` no longer carries a `license_token` line into the rewritten `~/.codex/axonflow.toml`. `scripts/lib/license-token.sh` is replaced by `scripts/lib/codex-config.sh`, which keeps only the `axonflow.toml` reader and the credential writer.
+
+### Changed
+
+- **Re-running `scripts/install-mcp-with-headers.sh` removes the `"X-License-Token" = "AXONFLOW_LICENSE_TOKEN"` mapping an older version wrote, and only that line.** The installer now edits `~/.codex/config.toml` in place and rewrites only the keys it owns (`url` in `[mcp_servers.axonflow]` and the AxonFlow headers in its two header tables). A header you added to those tables, and every other table in the file, stays byte-identical, and a second run changes nothing. It no longer calls `codex mcp remove` and `codex mcp add`, which rewrite the whole file. Re-run it once after upgrading.
+- **Upgrade prompts and status name Hosted Starter.** The prompt shows the envelope's own wording and its `buy_url` (plus `compare_url` when it differs), labelled Hosted Starter. `upgrade.tier` is not read, so envelopes from servers that say `"Pro"` and from servers that say `"HostedStarter"` render the same prompt. The Free-tier block and alert reasons and `scripts/recover.sh status` name Hosted Starter; status no longer reports a tier from a local token, notes a leftover licence token without printing it, and points at `axonflow_get_tenant_id` for the plan the server resolved.
+- **The `pro-tier-status` skill is renamed `tier-status`**, and the skills and README describe Hosted Starter instead of the retired tier, including the renamed `axonflow_list_hosted_starter_features` MCP tool.
+
+### Tests
+
+- `tests/test-no-license-token-header.sh` (new, in CI) drives both hooks, the header helper, `.mcp.json` and the installer with a retired token in env and in `axonflow.toml`, and fails if `X-License-Token` appears anywhere. `tests/test-install-mcp-headers.sh` adds upgrade legs that pin the line-only removal and byte-identical rest. `runtime-e2e/license-token-retired/` replaces `runtime-e2e/v1-paid-tier/` and checks the real `codex` CLI's MCP session after an upgrade install.
+
 ## [1.10.0] - 2026-11-04
 
 - Hosted first run now directs the user to verified Portal signup and an explicit device link. `scripts/hosted-link.mjs` generates and stores a per-installation credential locally after browser approval; `scripts/hosted-env.sh` exports it for Codex's static MCP headers without printing the secret. Hooks no longer call anonymous `/api/v1/register` and block unlinked governed calls. Existing protected credentials and explicit self-hosted configuration retain precedence.

@@ -5,9 +5,16 @@
 # but its `~/.codex/config.toml` schema DOES support a `[mcp_servers.<n>.http_headers]`
 # table (verified empirically 2026-05-05 via proxy log capture). This
 # script registers AxonFlow as a codex MCP server AND patches the toml so
-# every MCP-session request carries X-Axonflow-Client + X-License-Token.
+# every MCP-session request carries X-Axonflow-Client and the credentials
+# the env vars below resolve to.
 #
-# Idempotent: safe to re-run; will overwrite existing `axonflow` entry.
+# Idempotent: safe to re-run. It rewrites only the header lines it owns in
+# [mcp_servers.axonflow.http_headers] / [mcp_servers.axonflow.env_http_headers];
+# a header you added to either table, and every other table, stays as it is.
+#
+# Licence tokens are retired: the plugin sends no X-License-Token. Re-running
+# this installer removes the "X-License-Token" = "AXONFLOW_LICENSE_TOKEN"
+# mapping an older version wrote, and only that line.
 #
 # Usage:
 #   ./install-mcp-with-headers.sh
@@ -25,7 +32,6 @@
 #                             rust-v0.132.0), so the bare AXONFLOW_AUTH would reach the
 #                             platform without one and be refused wherever credentials
 #                             are checked.
-#   AXONFLOW_LICENSE_TOKEN  — Pro-tier license token (optional; Free tier when absent)
 #   AXONFLOW_USER_TOKEN     — admin-minted per-user token (optional; sent as
 #                             X-User-Token so the platform resolves a validated
 #                             {identity, role} for the developer —
@@ -47,10 +53,14 @@ if ! command -v codex >/dev/null 2>&1; then
   exit 1
 fi
 
-# CODEX_HOME is the codex CLI's own config-root override — `codex mcp add`
-# writes wherever it points, so the python patcher below must edit the SAME
-# file or the header tables land in a config codex never reads.
+# CODEX_HOME is the codex CLI's own config-root override — codex reads its
+# config wherever it points, so the patcher below must edit the SAME file or
+# the tables land in a config codex never reads.
 CONFIG="${CODEX_HOME:-${HOME}/.codex}/config.toml"
+mkdir -p "$(dirname "$CONFIG")" && touch "$CONFIG" || {
+  echo "ERROR: cannot write $CONFIG" >&2
+  exit 1
+}
 ENDPOINT="${AXONFLOW_ENDPOINT:-http://localhost:8080}"
 PLUGIN_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -58,13 +68,13 @@ PLUGIN_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PLUGIN_VERSION="$(jq -r '.version // "unknown"' "$PLUGIN_DIR/.codex-plugin/plugin.json" 2>/dev/null || echo unknown)"
 CLIENT_HEADER="codex-plugin/${PLUGIN_VERSION}"
 
-# Step 1: register URL via codex CLI (this writes the basic [mcp_servers.axonflow] block)
-codex mcp remove axonflow 2>/dev/null || true
-codex mcp add axonflow --url "${ENDPOINT}/api/v1/mcp-server" >/dev/null
-
-# Step 2: append the http_headers + env_http_headers blocks. Codex's CLI
-# doesn't expose this — we edit the toml directly. Use python tomllib for
-# safe parsing + serialization (Python 3.11+).
+# Register the server and its headers by editing config.toml directly, line
+# by line, touching only the keys this installer owns: `url` in
+# [mcp_servers.axonflow] and the AxonFlow headers in its http_headers /
+# env_http_headers tables. Codex's `mcp add` CLI has no header flag, and
+# `codex mcp remove` + `codex mcp add` rewrite the whole file: they drop a
+# header the user added to the axonflow tables and reorder unrelated
+# tables. Editing in place keeps everything else byte-identical.
 # ADR-065 capability handshake (axonflow-enterprise#3763). Computed here so
 # the value written into config.toml is a real declaration or nothing at all.
 #
@@ -81,41 +91,104 @@ codex mcp add axonflow --url "${ENDPOINT}/api/v1/mcp-server" >/dev/null
 # shellcheck disable=SC1091
 . "${PLUGIN_DIR}/scripts/pep-handshake.sh"
 
-python3 - "$CONFIG" "$CLIENT_HEADER" "${AXONFLOW_PEP_HANDSHAKE:-}" <<'PY'
+python3 - "$CONFIG" "$CLIENT_HEADER" "${AXONFLOW_PEP_HANDSHAKE:-}" "${ENDPOINT}/api/v1/mcp-server" <<'PY'
 import sys, re, pathlib
 config_path, client_header = sys.argv[1], sys.argv[2]
 pep_handshake = sys.argv[3] if len(sys.argv) > 3 else ""
+server_url = sys.argv[4]
 path = pathlib.Path(config_path)
 text = path.read_text()
 
-# Drop any prior axonflow http_headers / env_http_headers blocks. The
-# leading newline must be OPTIONAL: the two blocks are adjacent, so a
-# mandatory \n let the first match consume the second block's leading
-# newline and the env_http_headers block survived every re-run — the
-# duplicate table made config.toml invalid TOML (fixed in 1.6.0;
-# regression-pinned by tests/test-install-mcp-headers.sh).
-text = re.sub(r'\n?\[mcp_servers\.axonflow\.(http_headers|env_http_headers)\][^\[]*', '', text)
+# The server table and its two header tables, and the keys this installer
+# owns inside them. A key the installer owns is rewritten on every run; any other line
+# in those tables (a header the user added, a comment, a blank line) and
+# every other table in the file are left byte-identical.
+#
+# ABSENT, not empty, for the PEP handshake: a header PRESENT with an empty
+# value is MALFORMED to the platform and refuses the request; an absent one
+# is the unconfigured behaviour.
+BASE = "mcp_servers.axonflow"
+HTTP = "mcp_servers.axonflow.http_headers"
+ENV = "mcp_servers.axonflow.env_http_headers"
+managed = {
+    BASE: [("url", server_url)],
+    HTTP: [("X-Axonflow-Client", client_header)]
+          + ([("X-Axonflow-PEP-Handshake", pep_handshake)] if pep_handshake else []),
+    ENV: [("Authorization", "AXONFLOW_MCP_AUTHORIZATION"),
+          ("X-User-Token", "AXONFLOW_USER_TOKEN")],
+}
+# Keys removed from the tables and never written again. X-License-Token
+# mapped AXONFLOW_LICENSE_TOKEN; the licence token is retired and the
+# platform ignores it, so an install that still exports the variable must
+# not keep sending it.
+owned_keys = {
+    BASE: {"url"},
+    HTTP: {"x-axonflow-client", "x-axonflow-pep-handshake"},
+    ENV: {"authorization", "x-user-token", "x-license-token"},
+}
 
-# Find the [mcp_servers.axonflow] section and append child blocks.
-# We append two child tables right after the file ends, since toml allows
-# them in any order.
-# ABSENT, not empty. A header PRESENT with an empty value is MALFORMED to the
-# platform and refuses the request; an absent one is today's behaviour.
-pep_line = f'"X-Axonflow-PEP-Handshake" = "{pep_handshake}"\n' if pep_handshake else ""
-addendum = f'''
-[mcp_servers.axonflow.http_headers]
-"X-Axonflow-Client" = "{client_header}"
-{pep_line}
-[mcp_servers.axonflow.env_http_headers]
-"X-License-Token" = "AXONFLOW_LICENSE_TOKEN"
-"Authorization" = "AXONFLOW_MCP_AUTHORIZATION"
-"X-User-Token" = "AXONFLOW_USER_TOKEN"
-'''
-if not text.endswith('\n'):
-    text += '\n'
-text += addendum
+header_re = re.compile(r'^\s*\[\s*([^\[\]]+?)\s*\]\s*(#.*)?$')
+array_header_re = re.compile(r'^\s*\[\[')
+key_re = re.compile(r'''^\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*=''')
+
+def table_name(raw):
+    # Normalise `mcp_servers . "axonflow" . env_http_headers` to dotted form.
+    parts = [p.strip().strip('"').strip("'") for p in raw.split(".")]
+    return ".".join(parts)
+
+def line_key(line):
+    m = key_re.match(line)
+    if not m:
+        return None
+    return next(g for g in m.groups() if g is not None).lower()
+
+def render(name):
+    if name == BASE:
+        return "".join(f'{k} = "{v}"\n' for k, v in managed[name])
+    return "".join(f'"{k}" = "{v}"\n' for k, v in managed[name])
+
+lines = text.splitlines(keepends=True)
+out = []
+current = None          # name of the table the current line belongs to
+seen = set()            # managed tables already emitted once
+skipping = False        # inside a duplicate managed table: drop it
+for line in lines:
+    if array_header_re.match(line):
+        current, skipping = None, False
+        out.append(line)
+        continue
+    m = header_re.match(line)
+    if m:
+        name = table_name(m.group(1))
+        current = name if name in managed else None
+        skipping = False
+        if current:
+            if current in seen:
+                # A second copy of a table this installer owns (an older
+                # installer could leave one) makes the file invalid TOML.
+                skipping = True
+                continue
+            seen.add(current)
+            out.append(line if line.endswith("\n") else line + "\n")
+            out.append(render(current))
+            continue
+        out.append(line)
+        continue
+    if skipping:
+        continue
+    if current and line_key(line) in owned_keys[current]:
+        continue
+    out.append(line)
+
+text = "".join(out)
+missing = [n for n in (BASE, HTTP, ENV) if n not in seen]
+if missing:
+    if text and not text.endswith("\n"):
+        text += "\n"
+    for name in missing:
+        text += ("\n" if text else "") + f"[{name}]\n" + render(name)
 path.write_text(text)
-print(f"installed http_headers + env_http_headers for axonflow MCP server (client={client_header})")
+print(f"registered axonflow MCP server at {server_url} with http_headers + env_http_headers (client={client_header})")
 PY
 
 if [ -n "${AXONFLOW_AUTH:-}" ] && [ -z "${AXONFLOW_MCP_AUTHORIZATION:-}" ]; then
@@ -130,5 +203,4 @@ echo ""
 echo "AxonFlow MCP server registered. Verify with:"
 echo "  codex mcp get axonflow"
 echo ""
-echo "Pro tier: export AXONFLOW_LICENSE_TOKEN=AXON-... before launching codex."
 echo "Per-user identity (Enterprise): export AXONFLOW_USER_TOKEN=<admin-minted token> before launching codex."

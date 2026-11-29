@@ -56,10 +56,9 @@ cp -p "$PLUGIN_DIR/scripts/"*.sh "$STAGE_DIR/scripts/" \
   || fail "missing scripts/*.sh"
 cp -p "$PLUGIN_DIR/scripts/hosted-link.mjs" "$STAGE_DIR/scripts/" \
   || fail "missing scripts/hosted-link.mjs"
-# scripts/lib/ holds shared sourceable helpers (license-token.sh as of the
-# V1 paid tier wire-up). pre-tool-check, post-tool-audit, mcp-auth-headers,
-# and recover.sh source from this directory at runtime, so it MUST be part
-# of the install payload.
+# scripts/lib/ holds shared sourceable helpers (codex-config.sh, the
+# ~/.codex/axonflow.toml reader/writer). recover.sh sources from this
+# directory at runtime, so it MUST be part of the install payload.
 cp -p "$PLUGIN_DIR/scripts/lib/"*.sh "$STAGE_DIR/scripts/lib/" \
   || fail "missing scripts/lib/*.sh"
 chmod +x "$STAGE_DIR/scripts/"*.sh
@@ -68,7 +67,7 @@ chmod +x "$STAGE_DIR/scripts/"*.sh
 for f in .codex-plugin/plugin.json .mcp.json hooks/hooks.json \
          scripts/pre-tool-check.sh scripts/post-tool-audit.sh \
          scripts/telemetry-ping.sh scripts/mcp-auth-headers.sh \
-         scripts/recover.sh scripts/lib/license-token.sh \
+         scripts/recover.sh scripts/lib/codex-config.sh \
          scripts/hosted-link.mjs scripts/hosted-env.sh; do
   if [ -f "$STAGE_DIR/$f" ]; then pass "staged $f"
   else fail "missing $f after stage"

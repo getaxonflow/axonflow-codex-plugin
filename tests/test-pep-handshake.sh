@@ -104,11 +104,29 @@ fi
 # key written with an empty value would be PRESENT-but-empty, which is
 # MALFORMED to the platform and refuses every governed call.
 INSTALLER="${PLUGIN_DIR}/scripts/install-mcp-with-headers.sh"
-if grep -q 'pep_line = f' "$INSTALLER" && grep -q 'if pep_handshake else ""' "$INSTALLER"; then
+# Behavioural, not a grep of the installer's source: run it with and without
+# a declaration into a throwaway CODEX_HOME and read the key it wrote.
+PEP_WORK="$(mktemp -d)"
+mkdir -p "$PEP_WORK/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$PEP_WORK/bin/codex"; chmod +x "$PEP_WORK/bin/codex"
+pep_key_after_install() { # [VAR=value ...] -> prints the written handshake value, or <absent>
+  rm -rf "$PEP_WORK/ch"; mkdir -p "$PEP_WORK/ch"
+  env -u AXONFLOW_PEP_HANDSHAKE -u AXONFLOW_PEP_AUDIENCE PATH="$PEP_WORK/bin:$PATH" \
+    CODEX_HOME="$PEP_WORK/ch" AXONFLOW_ENDPOINT="http://agent.test:8080" "$@" \
+    bash "$INSTALLER" >/dev/null 2>&1
+  CONFIG="$PEP_WORK/ch/config.toml" python3 -c '
+import os, tomllib
+h = tomllib.load(open(os.environ["CONFIG"], "rb"))["mcp_servers"]["axonflow"]["http_headers"]
+print(h.get("X-Axonflow-PEP-Handshake", "<absent>"))' 2>/dev/null || echo "<unreadable>"
+}
+UNSET_VAL="$(pep_key_after_install)"
+SET_VAL="$(pep_key_after_install AXONFLOW_PEP_AUDIENCE=axonflow-decision-proof)"
+if [ "$UNSET_VAL" = "<absent>" ] && [ -n "$SET_VAL" ] && [ "${SET_VAL#<}" = "$SET_VAL" ]; then
   pass "the installer writes the handshake key only when a declaration exists"
 else
-  fail "the installer no longer guards the handshake key on a non-empty declaration"
+  fail "the installer no longer guards the handshake key on a non-empty declaration (unset=$UNSET_VAL set=$SET_VAL)"
 fi
+rm -rf "$PEP_WORK"
 if grep -q 'X-Axonflow-PEP-Handshake' "$INSTALLER"; then
   pass "the installer knows the handshake header name"
 else

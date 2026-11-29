@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runtime test for codex#47: Codex MCP-session forwards
-# X-Axonflow-Client + X-License-Token (env-resolved) on every probe to
-# the AxonFlow agent.
+# Runtime test for codex#47: Codex MCP-session forwards X-Axonflow-Client
+# on every probe to the AxonFlow agent, and never the retired
+# X-License-Token, even with AXONFLOW_LICENSE_TOKEN still exported.
 #
 # Per CLAUDE.md HARD RULE #0 — exercises the actual codex CLI's MCP
 # config + HTTP client. No mocks.
@@ -50,18 +50,16 @@ fi
 
 echo "PASS: $CLIENT_HITS proxy hit(s) with X-Axonflow-Client=codex-plugin/* — codex injects the static header"
 
-# If a Pro-tier license token was provided in the env, also assert
-# X-License-Token landed in the proxy.
-if [ -n "${AXONFLOW_E2E_PLUGIN_TOKEN:-}" ]; then
-  AXONFLOW_LICENSE_TOKEN="$AXONFLOW_E2E_PLUGIN_TOKEN"
-  export AXONFLOW_LICENSE_TOKEN
-  > "$PROXY_LOG"
-  codex mcp list >/dev/null 2>&1 || true
-  sleep 3
-  TOKEN_HITS=$(grep -c 'X-License-Token' "$PROXY_LOG" || true)
-  if [ "$TOKEN_HITS" -lt 1 ]; then
-    echo "FAIL: AXONFLOW_E2E_PLUGIN_TOKEN was set but no proxy hit carried X-License-Token"
-    exit 1
-  fi
-  echo "PASS: $TOKEN_HITS proxy hit(s) with X-License-Token — env_http_headers resolves correctly"
+# Licence tokens are retired: with AXONFLOW_LICENSE_TOKEN still exported,
+# no probe may carry X-License-Token.
+AXONFLOW_LICENSE_TOKEN="AXON-retired-mcp-session-probe"
+export AXONFLOW_LICENSE_TOKEN
+> "$PROXY_LOG"
+codex mcp list >/dev/null 2>&1 || true
+sleep 3
+TOKEN_HITS=$(grep -c 'X-License-Token' "$PROXY_LOG" || true)
+if [ "$TOKEN_HITS" -gt 0 ]; then
+  echo "FAIL: $TOKEN_HITS proxy hit(s) carried X-License-Token with AXONFLOW_LICENSE_TOKEN exported"
+  exit 1
 fi
+echo "PASS: no proxy hit carried X-License-Token with AXONFLOW_LICENSE_TOKEN exported"

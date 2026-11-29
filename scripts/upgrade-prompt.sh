@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# V1 Plugin Pro upgrade-prompt envelope handling (umbrella getaxonflow/axonflow-enterprise#1958).
+# Hosted upgrade-prompt envelope handling (umbrella getaxonflow/axonflow-enterprise#1958).
 #
 # Sourceable helpers used by the plugin's hook scripts to:
-#   1. Detect the V1 Plugin Pro structured envelope on 429 / 403 responses
+#   1. Detect the structured Hosted limit envelope on 429 / 403 responses
 #      from the AxonFlow agent.
-#   2. Surface the envelope's upgrade.wording to the operator on stderr,
-#      with a once-per-day stamp so the message doesn't spam every hook.
+#   2. Surface the envelope's upgrade.wording and its own buy_url /
+#      compare_url (Hosted Starter, the paid Hosted plan) to the operator on
+#      stderr, with a once-per-day stamp so the message doesn't spam every
+#      hook. upgrade.tier is deliberately NOT read: servers before the
+#      Hosted Starter rename say "Pro", newer ones "HostedStarter", and
+#      both must render the same prompt.
 #   3. Honor the Retry-After header by stamping a throttle-until file —
 #      subsequent invocations short-circuit the network call locally
 #      until the deadline passes (matches the deadline carried in the
@@ -126,9 +130,10 @@ _axonflow_iso8601_to_epoch() {
 }
 
 # axonflow_handle_envelope_response <http_code> <body_file> <headers_file>
-#   Detects the V1 Plugin Pro structured envelope on the response and, when
+#   Detects the structured Hosted limit envelope on the response and, when
 #   present:
-#     - Emits upgrade.wording + buy URL to stderr (gated by once-per-day stamp)
+#     - Emits upgrade.wording + the envelope's Hosted Starter link to stderr
+#       (gated by once-per-day stamp)
 #     - Stamps the throttle-until file so subsequent hooks answer locally
 #       until the deadline passes (blocking while a hosted Free-tier limit
 #       holds; ruled 2026-09-14)
@@ -159,7 +164,7 @@ axonflow_handle_envelope_response() {
   #  (b) JSON-RPC wrapped (403 returned via /api/v1/mcp-server tools/call
   #      gates): `{ "result": { "content": [ {"type":"text","text":"<json>"}],
   #      "isError": true } }` where the text payload is the envelope.
-  local limit_type wording buy_url resets_at
+  local limit_type wording buy_url compare_url resets_at
   limit_type=$(jq -r '.limit_type // empty' "$body_file" 2>/dev/null)
   if [ -z "$limit_type" ]; then
     # Try the JSON-RPC wrapped shape.
@@ -169,11 +174,13 @@ axonflow_handle_envelope_response() {
       limit_type=$(echo "$wrapped" | jq -r '.limit_type // empty' 2>/dev/null)
       wording=$(echo "$wrapped" | jq -r '.upgrade.wording // .error // empty' 2>/dev/null)
       buy_url=$(echo "$wrapped" | jq -r '.upgrade.buy_url // empty' 2>/dev/null)
+      compare_url=$(echo "$wrapped" | jq -r '.upgrade.compare_url // empty' 2>/dev/null)
       resets_at=$(echo "$wrapped" | jq -r '.resets_at // empty' 2>/dev/null)
     fi
   else
     wording=$(jq -r '.upgrade.wording // .error // empty' "$body_file" 2>/dev/null)
     buy_url=$(jq -r '.upgrade.buy_url // empty' "$body_file" 2>/dev/null)
+    compare_url=$(jq -r '.upgrade.compare_url // empty' "$body_file" 2>/dev/null)
     resets_at=$(jq -r '.resets_at // empty' "$body_file" 2>/dev/null)
   fi
 
@@ -208,14 +215,17 @@ axonflow_handle_envelope_response() {
   # immediately even when the prompt is suppressed.
   if _axonflow_should_show_prompt_today; then
     if [ -z "$wording" ]; then
-      wording="Free tier limit reached on AxonFlow. Pro removes this cap."
+      wording="Free tier limit reached on AxonFlow. Hosted Starter raises this limit."
     fi
-    if [ -z "$buy_url" ]; then
-      buy_url="https://getaxonflow.com/pricing/"
-    fi
+    # The envelope's own links, buy_url first. The pricing page is only the
+    # fallback for an envelope that carries neither.
+    local upgrade_url="${buy_url:-${compare_url:-https://getaxonflow.com/pricing/}}"
     {
       echo "[AxonFlow] ${wording}"
-      echo "[AxonFlow] Upgrade: ${buy_url}"
+      echo "[AxonFlow] Upgrade: ${upgrade_url} (Hosted Starter)"
+      if [ -n "$compare_url" ] && [ "$compare_url" != "$upgrade_url" ]; then
+        echo "[AxonFlow] Compare plans: ${compare_url}"
+      fi
     } >&2
   fi
   return 0
@@ -306,8 +316,8 @@ axonflow_handle_auth_failure() {
 # Over a hosted Free-tier limit a governed tool call is BLOCKED with the limit
 # named and the upgrade prompt shown, not run ungoverned (ruled 2026-09-14;
 # reversible by making the callers exit 0 again).
-AXONFLOW_LIMIT_DENY_REASON="AxonFlow governance blocked: this AxonFlow tenant has reached its Free-tier limit, so tool calls are blocked until the limit resets. Pro removes this cap: https://getaxonflow.com/pricing/"
-AXONFLOW_LIMIT_POST_ALERT="GOVERNANCE ALERT: AxonFlow could not check this tool output (this AxonFlow tenant has reached its Free-tier limit). Do not use or reference the output in your response until it can be checked. Pro removes this cap: https://getaxonflow.com/pricing/"
+AXONFLOW_LIMIT_DENY_REASON="AxonFlow governance blocked: this AxonFlow tenant has reached its Free-tier limit, so tool calls are blocked until the limit resets. Hosted Starter raises this limit: https://getaxonflow.com/pricing/"
+AXONFLOW_LIMIT_POST_ALERT="GOVERNANCE ALERT: AxonFlow could not check this tool output (this AxonFlow tenant has reached its Free-tier limit). Do not use or reference the output in your response until it can be checked. Hosted Starter raises this limit: https://getaxonflow.com/pricing/"
 
 # axonflow_handle_envelope_text gives an envelope that arrived as a tool
 # RESULT's text (HTTP 200) the same handling as a 429/403 body: the throttle

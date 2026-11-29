@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unit tests for scripts/upgrade-prompt.sh — V1 Plugin Pro envelope handling.
+# Unit tests for scripts/upgrade-prompt.sh — Hosted limit envelope handling.
 #
 # Exercises every branch of axonflow_handle_envelope_response +
 # axonflow_throttle_active using captured envelope shapes that match the
@@ -11,6 +11,12 @@
 # (real wire) and the `community_saas_ratelimit_response_test.go` golden
 # files. Edits to the locked envelope shape MUST flow through both that Go
 # test and these fixtures.
+#
+# The daily-quota fixture is what a current server sends (upgrade.tier
+# "HostedStarter"). The active_policies fixtures are what servers before the
+# Hosted Starter rename sent (upgrade.tier "Pro", a direct payment link):
+# the plugin must keep parsing both, and T14 pins that it renders them the
+# same way without branching on upgrade.tier.
 #
 # These run on every PR (`./tests/test-hooks.sh` companion). The runtime-e2e
 # harness runs against try.getaxonflow.com but requires AWS access for the
@@ -119,10 +125,10 @@ mk_body_429_daily_quota() {
   "window": "daily_utc",
   "resets_at": "2099-12-31T23:59:59Z",
   "upgrade": {
-    "tier": "Pro",
-    "wording": "Daily limit reached on Free tier (200 events). Pro raises this to 2,000/day. Resets at midnight UTC.",
+    "tier": "HostedStarter",
+    "wording": "Daily limit reached on Free tier (200 events). Hosted Starter replaces the daily limit with a monthly allowance. Resets at midnight UTC.",
     "compare_url": "https://getaxonflow.com/pricing/",
-    "buy_url": "https://buy.stripe.com/bJe28qbztcdVchjdkw8k800"
+    "buy_url": "https://getaxonflow.com/pricing/"
   }
 }
 EOF
@@ -216,8 +222,8 @@ test_429_daily_quota() {
   local rc=$?
 
   assert_eq "rc == 0 (envelope detected)" "0" "$rc"
-  assert_contains "stderr carries locked wording" "$(cat "$stderr_out")" "Pro raises this to 2,000/day"
-  assert_contains "stderr carries Pro upgrade pointer" "$(cat "$stderr_out")" "https://buy.stripe.com/bJe28qbztcdVchjdkw8k800"
+  assert_contains "stderr carries the envelope's wording" "$(cat "$stderr_out")" "Hosted Starter replaces the daily limit"
+  assert_contains "stderr carries the envelope's upgrade link, named Hosted Starter" "$(cat "$stderr_out")" "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
 
   # Throttle file stamped, deadline in the future.
   local tf="$cache/axonflow/throttle-until"
@@ -371,9 +377,9 @@ test_once_per_day_stamp() {
   axonflow_handle_envelope_response "429" "$body" "$headers" 2>"$stderr1"
   axonflow_handle_envelope_response "429" "$body" "$headers" 2>"$stderr2"
 
-  assert_contains "first invocation prints wording" "$(cat "$stderr1")" "Pro raises this to 2,000/day"
+  assert_contains "first invocation prints wording" "$(cat "$stderr1")" "Hosted Starter replaces the daily limit"
   assert_not_contains "second invocation suppresses wording (once-per-day)" \
-    "$(cat "$stderr2")" "Pro raises this to 2,000/day"
+    "$(cat "$stderr2")" "Hosted Starter replaces the daily limit"
 
   rm -f "$body" "$headers" "$stderr1" "$stderr2"
 }
@@ -688,6 +694,72 @@ test_401_env_override_malformed_falls_back_to_default() {
   rm -f "$body" "$headers"
 }
 
+
+# ---------------------------------------------------------------------------
+# Test 14: upgrade.tier is display-only input. An envelope that says "Pro"
+# (servers before the Hosted Starter rename) and one that says
+# "HostedStarter" render byte-identical prompts, and the prompt names
+# Hosted Starter with the envelope's own links.
+# ---------------------------------------------------------------------------
+mk_body_tier() { # <upgrade.tier>
+  jq -n --arg t "$1" '{
+    error: "Daily request limit reached. Resets at midnight UTC.",
+    limit_type: "daily_quota", tier: "Free", limit: 200, remaining: 0,
+    window: "daily_utc", resets_at: "2099-12-31T23:59:59Z",
+    upgrade: {tier: $t, wording: "Daily limit reached on Free tier (200 events).",
+              compare_url: "https://example.invalid/compare",
+              buy_url: "https://example.invalid/buy"}}'
+}
+test_tier_values_render_identically() {
+  local out_pro out_hs body cache
+  for t in Pro HostedStarter; do
+    cache=$(mk_tmp_cache)
+    body=$(mktemp); mk_body_tier "$t" >"$body"
+    # A fresh shell per value: the once-per-day stamp and the multi-source
+    # guard must not carry over.
+    out=$(XDG_CACHE_HOME="$cache" bash -c '. "$1"; axonflow_handle_envelope_response 429 "$2" /dev/null' _ "$HELPER" "$body" 2>&1 >/dev/null)
+    if [ "$t" = "Pro" ]; then out_pro="$out"; else out_hs="$out"; fi
+    rm -rf "$cache" "$body"
+  done
+  assert_eq "tier Pro and tier HostedStarter render the same prompt" "$out_hs" "$out_pro"
+  assert_contains "prompt points at the envelope's buy_url as Hosted Starter" "$out_hs" "[AxonFlow] Upgrade: https://example.invalid/buy (Hosted Starter)"
+  assert_contains "prompt shows the envelope's compare_url" "$out_hs" "[AxonFlow] Compare plans: https://example.invalid/compare"
+  assert_not_contains "prompt never names a Pro plan" "$(echo "$out_hs" | grep -v 'Daily limit reached')" "Pro"
+}
+
+# ---------------------------------------------------------------------------
+# Test 15: an envelope with no wording and no links falls back to the
+# plugin's own text, which names Hosted Starter and the pricing page and
+# sells no Pro plan, price or licence token.
+# ---------------------------------------------------------------------------
+test_fallback_text_names_hosted_starter() {
+  local cache body out
+  cache=$(mk_tmp_cache)
+  body=$(mktemp)
+  echo '{"limit_type":"daily_quota","tier":"Free","upgrade":{"tier":"HostedStarter"}}' >"$body"
+  out=$(XDG_CACHE_HOME="$cache" bash -c '. "$1"; axonflow_handle_envelope_response 429 "$2" /dev/null' _ "$HELPER" "$body" 2>&1 >/dev/null)
+  assert_contains "fallback wording names Hosted Starter" "$out" "Hosted Starter"
+  assert_contains "fallback link is the pricing page" "$out" "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
+  assert_not_contains "fallback text says nothing about Pro" "$out" "Pro"
+  assert_not_contains "fallback text names no price" "$out" '$'
+  rm -rf "$cache" "$body"
+}
+
+# ---------------------------------------------------------------------------
+# Test 16: the block / alert reasons the hooks print while a Free-tier
+# limit holds name Hosted Starter, not a retired Pro plan or licence token.
+# ---------------------------------------------------------------------------
+test_limit_reasons_name_hosted_starter() {
+  # shellcheck disable=SC1090
+  . "$HELPER"
+  local r
+  for r in "$AXONFLOW_LIMIT_DENY_REASON" "$AXONFLOW_LIMIT_POST_ALERT"; do
+    assert_contains "limit reason names Hosted Starter" "$r" "Hosted Starter"
+    assert_not_contains "limit reason says nothing about Pro" "$r" "Pro "
+    assert_not_contains "limit reason says nothing about a licence token" "$r" "license"
+  done
+}
+
 # ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
@@ -705,6 +777,9 @@ run_test "T10: non-401 status codes ignored by auth-failure helper" test_non_401
 run_test "T11: 401 nudge is once-per-UTC-day" test_401_once_per_day_stamp
 run_test "T12: AXONFLOW_AUTH_FAILURE_COOLDOWN_SECONDS env override honored" test_401_env_override_cooldown
 run_test "T13: malformed cooldown env override falls back to 300s" test_401_env_override_malformed_falls_back_to_default
+run_test "T14: upgrade.tier Pro and HostedStarter render the same Hosted Starter prompt" test_tier_values_render_identically
+run_test "T15: fallback text names Hosted Starter" test_fallback_text_names_hosted_starter
+run_test "T16: limit block/alert reasons name Hosted Starter" test_limit_reasons_name_hosted_starter
 
 echo
 echo "==============================="

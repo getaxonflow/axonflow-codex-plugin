@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# V1 Plugin Pro MCP-tools-invocable runtime proof for the OpenAI Codex plugin.
+# Hosted MCP-tools-invocable runtime proof for the OpenAI Codex plugin.
 #
 # Drives the REAL `codex` CLI against the live AxonFlow agent at
-# https://try.getaxonflow.com. Per the differentiator table in PRD §V1
-# the 5 V1 Pro MCP tools must be callable from the host CLI:
+# https://try.getaxonflow.com. The 5 Hosted plan MCP tools must be callable
+# from the host CLI:
 #
-#   1. axonflow_list_pro_features
-#   2. axonflow_get_cost_estimate         (Pro-only — must be hidden from Free)
+#   1. axonflow_list_hosted_starter_features
+#   2. axonflow_get_cost_estimate         (Hosted Starter only — hidden from Free)
 #   3. axonflow_request_approval
 #   4. axonflow_create_tenant_policy
 #   5. axonflow_get_tenant_id
@@ -26,9 +26,9 @@
 #
 #   - For invocable tools (1, 3, 4, 5): assert both `started` AND
 #     `(completed)` markers appear for the named tool.
-#   - For tool 2 (Pro-only): assert codex never invokes it (no `started`
-#     marker). Per ADR-049 §5 the agent advertises Pro-only tools only
-#     to Pro-tier sessions, so a Free tenant's tools/list excludes it
+#   - For tool 2 (Hosted Starter only): assert codex never invokes it (no
+#     `started` marker). Per ADR-049 §5 the agent advertises paid-plan
+#     tools only to paid-plan sessions, so a Free tenant's tools/list excludes it
 #     and the model literally cannot pick it.
 #
 # Test creates one fresh Free-tier tenant via /api/v1/register, then
@@ -57,23 +57,6 @@ export MCP_SERVER_NAME
 runtime_e2e_skip_if_unavailable
 
 # ---------------------------------------------------------------------------
-# License-token isolation
-#
-# The plugin's headers helper auto-loads
-# ~/.config/axonflow/license-token.json on every MCP session. If a
-# previous Pro-tier session left a token on disk for tenant A and the
-# current run targets tenant B, the agent's PluginClaimMiddleware
-# rejects the cross-tenant binding and codex reports the MCP server as
-# unavailable on subsequent calls. Move the token aside for the run.
-# ---------------------------------------------------------------------------
-LICENSE_TOKEN_FILE="${HOME}/.config/axonflow/license-token.json"
-LICENSE_TOKEN_BACKUP=""
-if [ -f "$LICENSE_TOKEN_FILE" ]; then
-  LICENSE_TOKEN_BACKUP="${LICENSE_TOKEN_FILE}.runtime-e2e-bak.$$"
-  mv "$LICENSE_TOKEN_FILE" "$LICENSE_TOKEN_BACKUP"
-fi
-
-# ---------------------------------------------------------------------------
 # Codex MCP config snapshot (so we can restore exactly on exit)
 # ---------------------------------------------------------------------------
 CODEX_CONFIG="${HOME}/.codex/config.toml"
@@ -90,10 +73,6 @@ cleanup_on_exit() {
   # Restore codex config if we saved it.
   if [ -n "$CODEX_CONFIG_BACKUP" ] && [ -f "$CODEX_CONFIG_BACKUP" ]; then
     mv "$CODEX_CONFIG_BACKUP" "$CODEX_CONFIG" 2>/dev/null
-  fi
-  # Restore license-token if we moved it.
-  if [ -n "$LICENSE_TOKEN_BACKUP" ] && [ -f "$LICENSE_TOKEN_BACKUP" ]; then
-    mv "$LICENSE_TOKEN_BACKUP" "$LICENSE_TOKEN_FILE" 2>/dev/null
   fi
   [ -n "$REG_BODY_TMP" ] && rm -f "$REG_BODY_TMP" 2>/dev/null
   return 0
@@ -185,7 +164,6 @@ addendum = f'''
 "X-Axonflow-Client" = "{client_header}"
 
 [mcp_servers.{server_name}.env_http_headers]
-"X-License-Token" = "AXONFLOW_LICENSE_TOKEN"
 "Authorization" = "AXONFLOW_MCP_AUTHORIZATION"
 '''
 if not text.endswith('\n'):
@@ -247,10 +225,10 @@ run_tool() {
       ;;
     hidden_from_free_tier)
       if grep -qE "mcp: ${MCP_SERVER_NAME}/${tool} started" "$out_file"; then
-        fail "$tool: Pro-only tool was visible to Free tenant — invocation marker present"
+        fail "$tool: Hosted Starter tool was visible to Free tenant — invocation marker present"
         return
       fi
-      echo "  $tool: not invoked by codex (consistent with Pro-only visibility gate) ✓"
+      echo "  $tool: not invoked by codex (consistent with the paid-plan visibility gate) ✓"
       ;;
     *)
       fail "$tool: unknown expectation '$expectation'"
@@ -258,9 +236,9 @@ run_tool() {
   esac
 }
 
-run_tool "list_pro_features" \
-  "Use the ${MCP_SERVER_NAME} MCP server's axonflow_list_pro_features tool. Pass an empty arguments object {}. Print the EXACT raw JSON response verbatim — do not paraphrase, summarize, or extract fields. The response will contain a top-level 'success' field; preserve it." \
-  "axonflow_list_pro_features" \
+run_tool "list_hosted_starter_features" \
+  "Use the ${MCP_SERVER_NAME} MCP server's axonflow_list_hosted_starter_features tool. Pass an empty arguments object {}. Print the EXACT raw JSON response verbatim — do not paraphrase, summarize, or extract fields. The response will contain a top-level 'success' field; preserve it." \
+  "axonflow_list_hosted_starter_features" \
   "invoked_ok"
 
 run_tool "get_cost_estimate_hidden" \
@@ -298,7 +276,7 @@ fi
 # Wire-shape assertions (axonflow-enterprise#1989).
 #
 # The platform now returns top-level success:true on all 4 non-paywall
-# V1 Pro tool responses, plus submitted:true on request_approval and
+# Hosted plan tool responses, plus submitted:true on request_approval and
 # created:true on create_tenant_policy. Each tool's prompt above asks
 # the model to print the raw JSON response verbatim, so a literal grep
 # for the JSON field works even though codex CLI itself paraphrases by
@@ -317,7 +295,7 @@ assert_body_contains() {
     fail "$label: missing '$pattern' (axonflow-enterprise#1989 contract)"
   fi
 }
-assert_body_contains "axonflow_list_pro_features"    "$EVIDENCE/axonflow_list_pro_features.log"    '"success":[[:space:]]*true'
+assert_body_contains "axonflow_list_hosted_starter_features" "$EVIDENCE/axonflow_list_hosted_starter_features.log" '"success":[[:space:]]*true'
 assert_body_contains "axonflow_request_approval"     "$EVIDENCE/axonflow_request_approval.log"     '"success":[[:space:]]*true'
 assert_body_contains "axonflow_request_approval"     "$EVIDENCE/axonflow_request_approval.log"     '"submitted":[[:space:]]*true'
 assert_body_contains "axonflow_create_tenant_policy" "$EVIDENCE/axonflow_create_tenant_policy.log" '"success":[[:space:]]*true'
@@ -326,7 +304,7 @@ assert_body_contains "axonflow_get_tenant_id"        "$EVIDENCE/axonflow_get_ten
 
 {
   echo
-  echo "Codex V1 Plugin Pro MCP-tools-invocable runtime proof — $UTC_TS"
+  echo "Codex Hosted MCP-tools-invocable runtime proof — $UTC_TS"
   echo "AGENT_URL=$AGENT_URL"
   echo "MCP_SERVER_NAME=$MCP_SERVER_NAME"
   echo "TENANT=$TENANT"
@@ -335,7 +313,7 @@ assert_body_contains "axonflow_get_tenant_id"        "$EVIDENCE/axonflow_get_ten
 
 if $PASS; then
   echo
-  echo "PASS — codex CLI can invoke all 5 V1 Pro MCP tools end-to-end"
+  echo "PASS — codex CLI can invoke all 5 Hosted plan MCP tools end-to-end"
   exit 0
 else
   echo

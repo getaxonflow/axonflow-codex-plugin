@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Content assertion for skills/pro-tier-status/SKILL.md.
+# Content assertion for skills/tier-status/SKILL.md.
 #
 # Locks in the rule that the "What to do" section preferences the LOCAL
 # script path over the MCP tool path for tenant_id / tier queries —
@@ -15,7 +15,7 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PLUGIN_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-SKILL_FILE="${PLUGIN_DIR}/skills/pro-tier-status/SKILL.md"
+SKILL_FILE="${PLUGIN_DIR}/skills/tier-status/SKILL.md"
 
 if [ ! -f "$SKILL_FILE" ]; then
   echo "FAIL: $SKILL_FILE missing"
@@ -26,7 +26,7 @@ PASS=0
 FAIL=0
 
 # Assertion 1: the FIRST numbered step ("1.") in the skill body must
-# reference the local script — not the MCP tool. Codex's pro-tier-status
+# reference the local script — not the MCP tool. Codex's tier-status
 # skill structures steps at top level (no "## What to do" wrapper);
 # extract from the first "1." line to the first "2." or "##" heading.
 FIRST_STEP=$(awk '

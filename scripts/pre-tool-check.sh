@@ -116,7 +116,7 @@ fi
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/client-header.sh"
 
-# V1 Plugin Pro upgrade-prompt envelope handling (umbrella
+# Hosted upgrade-prompt envelope handling (umbrella
 # axonflow-enterprise#1958). Provides axonflow_throttle_active +
 # axonflow_handle_envelope_response. See scripts/upgrade-prompt.sh.
 # shellcheck disable=SC1091
@@ -148,18 +148,9 @@ if [ -n "${AXONFLOW_PEP_HANDSHAKE:-}" ]; then
   AUTH_HEADER+=(-H "X-Axonflow-PEP-Handshake: ${AXONFLOW_PEP_HANDSHAKE}")
 fi
 
-# V1 paid Pro tier (PR #1850): if a Pro-tier license token is present,
-# forward it on every governed request. The agent's PluginClaimMiddleware
-# (platform/agent/plugin_claim_middleware.go) reads the X-License-Token
-# header, validates Ed25519 signature + DB row, and stamps a Pro-tier
-# context that downstream handlers branch on for quota / retention /
-# capability enforcement. Token absence = free tier (no header sent).
-# shellcheck source=./lib/license-token.sh
-. "${SCRIPT_DIR}/lib/license-token.sh"
-axonflow_resolve_license_token
-if [ -n "${AXONFLOW_LICENSE_TOKEN_RESOLVED:-}" ]; then
-  AUTH_HEADER+=(-H "X-License-Token: ${AXONFLOW_LICENSE_TOKEN_RESOLVED}")
-fi
+# No X-License-Token: licence tokens are retired. The paid Hosted plan is
+# Hosted Starter, which the platform reads from the linked account, so a
+# leftover AXONFLOW_LICENSE_TOKEN or license_token line is never sent.
 
 # Per-user authorization token (axonflow-enterprise#2944, epic #2919).
 # Resolve the admin-minted per-user token from env (AXONFLOW_USER_TOKEN —
@@ -258,7 +249,7 @@ if [ -z "$STATEMENT" ] || [ "$STATEMENT" = "null" ] || [ "$STATEMENT" = "{}" ]; 
   exit 0
 fi
 
-# V1 Plugin Pro back-off: when a recent governed call returned a 429/403
+# Hosted limit back-off: when a recent governed call returned a 429/403
 # envelope, the throttle-until stamp suppresses outbound traffic until the
 # envelope's resets_at deadline. While a hosted Free-tier limit holds, the
 # tool call is BLOCKED with the limit named (the upgrade prompt was surfaced
@@ -279,7 +270,7 @@ fi
 # Self-hosted retains issue #1545's transport fail-open behavior. Hosted
 # requires an observed Agent decision before allowing a governed tool call.
 #
-# V1 Plugin Pro: capture HTTP status + headers + body separately so the
+# Hosted limits: capture HTTP status + headers + body separately so the
 # envelope handler can detect 429 / 403 and stamp the throttle deadline
 # before we fall through to the JSON-RPC parser.
 PRECHECK_BODY=$(mktemp)
@@ -317,7 +308,7 @@ if [ "$CURL_EXIT" -ne 0 ]; then
   exit 0
 fi
 
-# V1 Plugin Pro: detect the structured envelope on 429 / 403 responses.
+# Hosted limits: detect the structured envelope on 429 / 403 responses.
 # The helper stamps throttle-until + emits the upgrade prompt to stderr, and
 # the tool call is BLOCKED: over a hosted Free-tier limit is deny with the
 # visible upgrade prompt, not governance off (ruled 2026-09-14; reversible here).

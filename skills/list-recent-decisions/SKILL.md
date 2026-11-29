@@ -20,7 +20,7 @@ Tier matrix (locked V1.1):
 | Tier | Lookback window | Max page |
 |---|---|---|
 | SaaS Free / self-host Community | 24h | 5 |
-| SaaS Pro ($9.99/90d) | 30d | 100 |
+| SaaS Hosted Starter | 30d | 100 |
 | Self-host Evaluation | 14d | 100 |
 | Self-host Enterprise | full retention | 1000 |
 
@@ -52,15 +52,15 @@ Present each row as a one-liner: `<timestamp> <decision> <policy_id> on <tool_si
     "tier": "Free",
     "limit": 5,
     "upgrade": {
-      "tier": "Pro",
-      "wording": "Free tier shows the last 5 decisions in 24h. Pro raises this to 100 decisions in the last 30 days.",
+      "tier": "HostedStarter",
+      "wording": "Free tier shows the last 5 decisions in 24h. Hosted Starter raises this to 100 decisions in the last 30 days.",
       "compare_url": "https://getaxonflow.com/pricing/",
-      "buy_url": "https://buy.stripe.com/..."
+      "buy_url": "https://getaxonflow.com/pricing/"
     }
   }
 }
 ```
 
-When you see `upgrade_required: true`, render the wording verbatim and include the `upgrade.compare_url`. Do NOT silently retry or summarize — the upgrade prompt is part of the answer.
+When you see `upgrade_required: true`, render the wording verbatim and include the `upgrade.buy_url` (or `upgrade.compare_url`). Older servers say `"tier": "Pro"` in the `upgrade` block where newer ones say `"HostedStarter"`; both name the same Hosted Starter plan. Do NOT silently retry or summarize — the upgrade prompt is part of the answer.
 
 **Reporting integrity.** If the user-supplied prompt asks for a structured output marker (e.g. `SMOKE_RESULT: {...}`), derive the values from the actual tool response, not from your own guess about what the response should look like. If the tool returned `decisions[]`, the marker reflects that; if it returned the upgrade envelope, the marker reflects that. Never substitute one shape for the other.

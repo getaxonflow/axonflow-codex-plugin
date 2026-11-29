@@ -227,11 +227,11 @@ Follow the [Getting Started](https://docs.getaxonflow.com/docs/getting-started/)
 
 #### Marketplace release archive
 
-After downloading the versioned `axonflow-codex-plugin-1.10.0.tar.gz` release asset, extract it to an empty directory and register that directory with Codex:
+After downloading the versioned `axonflow-codex-plugin-1.11.0.tar.gz` release asset, extract it to an empty directory and register that directory with Codex:
 
 ```bash
 mkdir axonflow-codex-marketplace
-tar -xzf axonflow-codex-plugin-1.10.0.tar.gz -C axonflow-codex-marketplace
+tar -xzf axonflow-codex-plugin-1.11.0.tar.gz -C axonflow-codex-marketplace
 codex plugin marketplace add "$PWD/axonflow-codex-marketplace"
 codex plugin list --marketplace axonflow
 codex plugin add axonflow@axonflow
@@ -239,7 +239,7 @@ codex plugin add axonflow@axonflow
 
 The archive contains `.agents/plugins/marketplace.json` and the installable plugin under `plugins/axonflow`. The `codex plugin` commands discover and install that exact layout. The repository's `.codex-plugin/marketplace.json` remains a metadata source for the archive builder; adding the source checkout directly as a marketplace is not the release install path.
 
-For a local archive, run `python3 scripts/package-marketplace.py /tmp/axonflow-codex-plugin-1.10.0-install.tar.gz` and `bash tests/test-marketplace-install.sh /tmp/axonflow-codex-plugin-1.10.0-install.tar.gz` before distributing it.
+For a local archive, run `python3 scripts/package-marketplace.py /tmp/axonflow-codex-plugin-1.11.0-install.tar.gz` and `bash tests/test-marketplace-install.sh /tmp/axonflow-codex-plugin-1.11.0-install.tar.gz` before distributing it.
 
 #### 2.1 Clone the plugin
 
@@ -400,54 +400,32 @@ is all the plugin needs.
 
 ---
 
-## Pro tier (paid)
+## Hosted plans
 
-The plugin runs in two tiers:
+On Community SaaS the plugin runs on the plan of the Hosted account it is linked to:
 
-- **Free** — no `X-License-Token` header sent; agent applies free-tier quotas (3-day audit retention, 200 governed events / day, 2 active custom policies, 1 HITL approval per rolling 7d).
-- **Pro** — `X-License-Token: AXON-...` sent on every governed request; agent's plugin-claim middleware validates the Ed25519 signature + DB row and stamps a Pro-tier context (30-day audit retention, **2,000 events / day**, **unlimited active custom policies**, **unlimited HITL approvals**, plus the **LLM cost pre-flight** tool — estimate token cost for a multi-step plan before it runs).
+- **Free** — the default after Hosted signup, with Free-tier limits on governed events, custom policies, and HITL approvals.
+- **Hosted Starter** — the paid Hosted plan, a monthly subscription you buy in the AxonFlow customer portal after [Hosted signup](https://portal.try.getaxonflow.com/hosted/start). It applies to the linked account, so there is nothing to install in the plugin. See [getaxonflow.com/pricing](https://getaxonflow.com/pricing/) for what each plan includes.
 
-Pro is **$9.99 USD for 90 days**, one-time payment, no auto-renewal, 14-day no-questions refund. See [getaxonflow.com/pricing](https://getaxonflow.com/pricing/) for the full breakdown and the Stripe buy button.
+The plugin no longer sends a licence token. If an older install still exports `AXONFLOW_LICENSE_TOKEN` or has a `license_token` line in `~/.codex/axonflow.toml`, the plugin ignores it and you can remove it. Re-run `bash scripts/install-mcp-with-headers.sh` once after upgrading so the `X-License-Token` mapping an older version wrote is removed from `~/.codex/config.toml`.
 
-To activate Pro on this Codex install:
-
-1. **Find your client ID.** From the plugin install root, run:
-
-    ```bash
-    bash scripts/recover.sh status
-    ```
-
-    The output includes a `client_id   cs_<uuid>` line — that's the value Stripe Checkout needs. Copy it. (Same value the v1.4.x output called `tenant_id`; renamed in v1.5.0 for consistency with the rest of AxonFlow's v9 terminology.) Or ask the agent: "what is my AxonFlow client ID?" (both "client ID" and "tenant ID" still work) — the [`pro-tier-status` skill](#agent-skills) will run the script and surface the value.
-
-2. **Buy at the pricing page.** Visit [getaxonflow.com/pricing](https://getaxonflow.com/pricing/) and click **Buy Plugin Pro — $9.99**. At Stripe Checkout, paste your `client_id` into the **AxonFlow tenant ID** custom field. (The Stripe form's field label is still "AxonFlow tenant ID" — same value, the label will be renamed in a future release.)
-
-3. **Install the issued license token.** After checkout you'll receive an `AXON-...` token by email. Install it one of two ways:
-
-    ```bash
-    # Operator override / CI
-    export AXONFLOW_LICENSE_TOKEN="AXON-...your-token..."
-
-    # Persistent: write to ~/.codex/axonflow.toml (mode 0600)
-    bash scripts/recover.sh apply-token
-    ```
-
-Check current tier and config:
+Check the current endpoint, client ID, and config:
 
 ```bash
 bash scripts/recover.sh status
 ```
 
-Token resolution order: `AXONFLOW_LICENSE_TOKEN` env var, then `license_token = "AXON-..."` in `~/.codex/axonflow.toml`. The plugin filters out tokens that don't carry the canonical `AXON-` prefix before sending so the agent never sees malformed values.
+Ask the agent "what plan am I on?" for the plan the server resolved; the [`tier-status` skill](#skills) calls `axonflow_get_tenant_id` for it.
 
-#### One-time MCP-session setup (required for Pro-tier MCP traffic)
+#### One-time MCP-session setup
 
-Per-call hooks (terminal command governance) carry your Pro-tier token automatically once `AXONFLOW_LICENSE_TOKEN` is set. **MCP-session traffic** (the long-lived connection codex opens to AxonFlow's MCP-server endpoint for tool discovery) needs a one-time setup because Codex's `mcp add` CLI doesn't expose a `--header` flag, but its `~/.codex/config.toml` schema does support `[mcp_servers.<n>.http_headers]` and `[mcp_servers.<n>.env_http_headers]` blocks. Run:
+Per-call hooks (terminal command governance) send your credentials on every request. **MCP-session traffic** (the long-lived connection codex opens to AxonFlow's MCP-server endpoint for tool discovery) needs a one-time setup because Codex's `mcp add` CLI doesn't expose a `--header` flag, but its `~/.codex/config.toml` schema does support `[mcp_servers.<n>.http_headers]` and `[mcp_servers.<n>.env_http_headers]` blocks. Run:
 
 ```bash
 bash scripts/install-mcp-with-headers.sh
 ```
 
-This registers AxonFlow as a codex MCP server AND patches your `~/.codex/config.toml` to inject `X-Axonflow-Client: codex-plugin/<version>` (static) plus `X-License-Token`, `Authorization`, and `X-User-Token` resolved from the `AXONFLOW_LICENSE_TOKEN`, `AXONFLOW_MCP_AUTHORIZATION`, and `AXONFLOW_USER_TOKEN` env vars at MCP-session time (Codex omits any header whose env var is unset). The script is idempotent — safe to re-run after a plugin upgrade or token rotation.
+This registers AxonFlow as a codex MCP server AND patches your `~/.codex/config.toml` to inject `X-Axonflow-Client: codex-plugin/<version>` (static) plus `Authorization` and `X-User-Token` resolved from the `AXONFLOW_MCP_AUTHORIZATION` and `AXONFLOW_USER_TOKEN` env vars at MCP-session time (Codex omits any header whose env var is unset). The script is idempotent — safe to re-run after a plugin upgrade or credential rotation. It edits `config.toml` in place and rewrites only the lines it owns (the server `url` and these headers): a header you added to those tables, and every other table in the file, stays as it is.
 
 Verify with:
 
@@ -467,11 +445,11 @@ bash scripts/recover.sh request    # POSTs /api/v1/recover; agent emails magic l
 bash scripts/recover.sh verify     # POSTs /api/v1/recover/verify; persists new creds
 ```
 
-The verify step writes the returned `tenant_id`, `secret`, `endpoint`, and `email` atomically into `~/.codex/axonflow.toml` (mode `0600`, inside a `0700` parent). An existing `license_token` line is preserved across recovery so you don't get silently downgraded from Pro to Free.
+The verify step writes the returned `tenant_id`, `secret`, `endpoint`, and `email` atomically into `~/.codex/axonflow.toml` (mode `0600`, inside a `0700` parent).
 
-For automation / CI / runtime tests, the script reads `AXONFLOW_RECOVER_EMAIL`, `AXONFLOW_RECOVER_TOKEN`, and `AXONFLOW_LICENSE_TOKEN` from the environment instead of prompting.
+For automation / CI / runtime tests, the script reads `AXONFLOW_RECOVER_EMAIL` and `AXONFLOW_RECOVER_TOKEN` from the environment instead of prompting.
 
-Two new agent-callable skills (`recover-credentials` and `pro-tier-status`) let Codex guide a user through the same flows when they say things like *"I lost my AxonFlow credentials"* or *"am I on the Pro tier?"*.
+Two agent-callable skills (`recover-credentials` and `tier-status`) let Codex guide a user through the same flows when they say things like *"I lost my AxonFlow credentials"* or *"what plan am I on?"*.
 
 ---
 
@@ -517,15 +495,15 @@ Beyond the hook surface, the agent's MCP server exposes **15 tools** Codex can c
 | `delete_override` | Revoke an active session override |
 | `list_overrides` | List active overrides scoped to the caller's tenant |
 
-### Tenant identity & tier capability (5 — V1 Plugin Pro)
+### Tenant identity & plan capability (5)
 
-| Tool | Free access | Pro access |
+| Tool | Free access | Hosted Starter access |
 |------|-------------|------------|
 | `axonflow_get_tenant_id` | Visible + callable — returns tenant_id, server-resolved tier, upgrade URL | Same |
-| `axonflow_list_pro_features` | Visible + callable — locked Pro feature list (5 differentiators + $9.99 / 90-day pricing) | Same |
-| `axonflow_request_approval` | Visible + 1 per rolling 7d | Unlimited |
-| `axonflow_create_tenant_policy` | Visible + 2 active max | Unlimited |
-| `axonflow_get_cost_estimate` | Filtered out of `tools/list` — Pro-only | Visible + callable |
+| `axonflow_list_hosted_starter_features` | Visible + callable — what Hosted Starter adds (servers before the rename call it `axonflow_list_pro_features`) | Same |
+| `axonflow_request_approval` | Visible + Free-tier weekly limit | Higher weekly limit |
+| `axonflow_create_tenant_policy` | Visible + Free-tier active-policy limit | Higher active-policy limit |
+| `axonflow_get_cost_estimate` | Filtered out of `tools/list` — a Hosted Starter feature | Visible + callable |
 
 When a Free-tier cap is hit on these tools, the agent returns a structured upgrade envelope (same shape as the 429 daily-quota envelope) and the plugin surfaces the upgrade prompt to stderr — see [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts) below.
 
@@ -535,11 +513,11 @@ See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/)
 
 ## Free-tier limits and upgrade prompts
 
-When the plugin's hooks hit a Free-tier cap (200 events/day, 2 active custom policies, 1 HITL approval per rolling 7d, or a Pro-only feature), the agent returns a structured upgrade envelope. The plugin parses it and prints a single-line nudge to stderr — visible in Codex's hook log:
+When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals per rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints the envelope's wording and its own Hosted Starter link to stderr — visible in Codex's hook log:
 
 ```
-[AxonFlow] Daily limit reached on Free tier (200 events). Pro raises this to 2,000/day. Resets at midnight UTC.
-[AxonFlow] Upgrade: https://buy.stripe.com/bJe28qbztcdVchjdkw8k800
+[AxonFlow] Daily limit reached on Free tier (200 events). Hosted Starter replaces the daily limit with a monthly allowance. Resets at midnight UTC.
+[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)
 ```
 
 The plugin also stamps a local back-off file from the response's `Retry-After` header so subsequent governed calls fall through immediately (no thundering herd against the agent) until the cap clears. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
@@ -558,8 +536,8 @@ The skills are how Codex gets governance guidance for non-terminal tools — the
 | `governance-status` | Checking governance posture | Explicit |
 | `audit-search` | Searching compliance evidence | Explicit |
 | `policy-list` | Listing active policies | Explicit |
-| `recover-credentials` | Recovering lost credentials or installing a paid Pro license token | Implicit or explicit |
-| `pro-tier-status` | Checking which tier (free or Pro) the install is on | Implicit or explicit |
+| `recover-credentials` | Recovering lost credentials | Implicit or explicit |
+| `tier-status` | Checking the endpoint, client ID, and Hosted plan (Free or Hosted Starter) | Implicit or explicit |
 
 ---
 
@@ -606,19 +584,19 @@ axonflow-codex-plugin/
 │   ├── governance-status/
 │   ├── audit-search/
 │   ├── policy-list/
-│   ├── recover-credentials/  # Magic-link recovery + Pro-tier token install
-│   └── pro-tier-status/      # Reports Free vs Pro tier
+│   ├── recover-credentials/  # Magic-link credential recovery
+│   └── tier-status/          # Endpoint, client ID, Hosted plan
 ├── scripts/
 │   ├── pre-tool-check.sh    # Policy enforcement (PreToolUse)
 │   ├── post-tool-audit.sh   # Audit + PII scan (PostToolUse)
-│   ├── mcp-auth-headers.sh  # Basic-auth + X-License-Token headers for MCP
-│   ├── recover.sh           # request|verify|apply-token|status user surface
+│   ├── mcp-auth-headers.sh  # Basic-auth + client headers for MCP (reference)
+│   ├── recover.sh           # request|verify|status user surface
 │   ├── telemetry-ping.sh    # Anonymous heartbeat (at most once per 7 days)
 │   ├── uninstall.sh         # Clean removal of hooks, config, and marketplace entry
 │   └── lib/
-│       └── license-token.sh # Pro-tier token resolver + TOML config writer
+│       └── codex-config.sh  # ~/.codex/axonflow.toml reader + writer
 ├── runtime-e2e/
-│   ├── v1-paid-tier/        # X-License-Token wire-up runtime test
+│   ├── license-token-retired/ # No X-License-Token on the wire runtime test
 │   ├── recovery/            # Recovery surface runtime test
 │   └── ...                  # Read-side governance skill runtime tests
 └── tests/

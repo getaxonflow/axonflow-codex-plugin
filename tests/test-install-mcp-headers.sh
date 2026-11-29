@@ -4,11 +4,15 @@
 # a fake `codex` shim on PATH and asserts the resulting ~/.codex/config.toml:
 #   1. is valid TOML (python3 tomllib),
 #   2. maps "X-User-Token" → AXONFLOW_USER_TOKEN in env_http_headers
-#      (alongside X-License-Token and Authorization → AXONFLOW_MCP_AUTHORIZATION),
+#      (alongside Authorization → AXONFLOW_MCP_AUTHORIZATION) and maps no
+#      header to the retired AXONFLOW_LICENSE_TOKEN,
 #   3. pins http_headers X-Axonflow-Client to codex-plugin/<plugin.json ver>,
 #   4. is idempotent (re-run leaves exactly one of each block),
 #   5. makes Codex send Authorization with the Basic scheme, from config.toml
-#      and from .mcp.json, and prints the export line that needs (legs 4-6).
+#      and from .mcp.json, and prints the export line that needs (legs 4-6),
+#   6. on an upgrade, removes an existing "X-License-Token" mapping and only
+#      that line: every other header in the table and every other table in
+#      the file stay byte-identical, and a re-run changes nothing (legs 7-8).
 #
 # Codex resolves env_http_headers itself at MCP-session time and OMITS a
 # header whose env var is unset — so this mapping is byte-identical for
@@ -97,7 +101,8 @@ with open(os.environ["CONFIG"], "rb") as f:
 srv = data["mcp_servers"]["axonflow"]
 envh = srv["env_http_headers"]
 assert envh["X-User-Token"] == "AXONFLOW_USER_TOKEN", envh
-assert envh["X-License-Token"] == "AXONFLOW_LICENSE_TOKEN", envh
+assert not any(k.lower() == "x-license-token" for k in envh), envh
+assert "AXONFLOW_LICENSE_TOKEN" not in envh.values(), envh
 assert envh["Authorization"] == "AXONFLOW_MCP_AUTHORIZATION", envh
 assert srv["http_headers"]["X-Axonflow-Client"] == os.environ["EXPECTED_CLIENT"], srv["http_headers"]
 assert srv["url"] == "http://agent.test:8080/api/v1/mcp-server", srv["url"]
@@ -105,7 +110,7 @@ print("ok")
 PY
 )" || CHECK_OUT="parse-failed"
 if [ "$CHECK_OUT" = "ok" ]; then
-  pass "config.toml is valid TOML with X-User-Token→AXONFLOW_USER_TOKEN + existing mappings + aligned client header"
+  pass "config.toml is valid TOML with X-User-Token→AXONFLOW_USER_TOKEN + Authorization, no licence-token mapping, aligned client header"
 else
   fail "config.toml assertions failed: $CHECK_OUT"
   echo "---- config.toml ----"; cat "$CONFIG"; echo "---------------------"
@@ -237,6 +242,132 @@ if ! grep -qF "AXONFLOW_MCP_AUTHORIZATION" "$WORK/install-readme.out"; then
 else
   fail "installer printed the export hint although AXONFLOW_MCP_AUTHORIZATION was set"
 fi
+
+# 7) + 8) Upgrade from a config.toml an older installer wrote. The fixture
+#    carries the retired "X-License-Token" = "AXONFLOW_LICENSE_TOKEN" mapping
+#    next to a header the user added to the same table, and unrelated user
+#    content around it, including ANOTHER server that has its own
+#    X-License-Token header (which is not ours to touch). After install:
+#    the mapping line is gone, the axonflow env table is the fixture's table
+#    minus that one line, everything outside the axonflow tables is
+#    byte-identical, the file is valid TOML, and a second run changes
+#    nothing. Leg 8 runs the same check on a fixture with no prior mapping.
+cat > "$WORK/split.py" <<'PY'
+import re, sys
+# Print the file with every [mcp_servers.axonflow] / [mcp_servers.axonflow.*]
+# table removed (argv[2] == "outside"), or only the body lines of the
+# [mcp_servers.axonflow.<argv[2]>] table (otherwise). Byte-exact: lines keep
+# their own endings.
+path, which = sys.argv[1], sys.argv[2]
+hdr = re.compile(r'^\s*\[\s*([^\[\]]+?)\s*\]')
+def ours(name):
+    return name == "mcp_servers.axonflow" or name.startswith("mcp_servers.axonflow.")
+cur = None
+out = []
+for line in open(path, newline="").read().splitlines(keepends=True):
+    m = hdr.match(line)
+    if m:
+        cur = m.group(1)
+        if which == "outside" and not ours(cur):
+            out.append(line)
+        continue
+    if which == "outside":
+        if cur is None or not ours(cur):
+            out.append(line)
+    elif cur == "mcp_servers.axonflow." + which:
+        out.append(line)
+sys.stdout.write("".join(out))
+PY
+
+upgrade_leg() { # <label> <fixture file> <expected env-table body file>
+  local label="$1" fixture="$2" expected_env="$3"
+  rm -rf "$WORK/up-home"; mkdir -p "$WORK/up-home/.codex"
+  cp "$fixture" "$WORK/up-home/.codex/config.toml"
+  local cfg="$WORK/up-home/.codex/config.toml"
+  env -u CODEX_HOME PATH="$WORK/bin:$PATH" HOME="$WORK/up-home" \
+    AXONFLOW_ENDPOINT="http://agent.test:8080" AXONFLOW_LICENSE_TOKEN="AXON-still-exported" \
+    bash "$ROOT/scripts/install-mcp-with-headers.sh" >/dev/null 2>&1 \
+    || { fail "$label: installer exited non-zero"; return; }
+
+  if python3 "$WORK/split.py" "$cfg" env_http_headers | grep -qiE '^[[:space:]]*"?x-license-token"?[[:space:]]*='; then
+    fail "$label: the X-License-Token mapping is still in [mcp_servers.axonflow.env_http_headers]"
+    echo "---- config.toml ----"; cat "$cfg"; echo "---------------------"
+  else
+    pass "$label: the X-License-Token mapping is removed from [mcp_servers.axonflow.env_http_headers]"
+  fi
+  if [ "$(python3 "$WORK/split.py" "$cfg" env_http_headers)" = "$(cat "$expected_env")" ]; then
+    pass "$label: the rest of that table is byte-identical, the user's own header included"
+  else
+    fail "$label: the env_http_headers table changed beyond the removed line"
+    diff <(cat "$expected_env") <(python3 "$WORK/split.py" "$cfg" env_http_headers) | sed 's/^/      /'
+  fi
+  if [ "$(python3 "$WORK/split.py" "$cfg" outside)" = "$(python3 "$WORK/split.py" "$fixture" outside)" ]; then
+    pass "$label: every table outside axonflow's is byte-identical (another server's X-License-Token kept)"
+  else
+    fail "$label: content outside the axonflow tables changed"
+    diff <(python3 "$WORK/split.py" "$fixture" outside) <(python3 "$WORK/split.py" "$cfg" outside) | sed 's/^/      /'
+  fi
+  local check
+  check="$(CONFIG="$cfg" EXPECTED_CLIENT="codex-plugin/${PLUGIN_VERSION}" python3 -c '
+import os, tomllib
+srv = tomllib.load(open(os.environ["CONFIG"], "rb"))["mcp_servers"]["axonflow"]
+assert srv["http_headers"]["X-Axonflow-Client"] == os.environ["EXPECTED_CLIENT"], srv["http_headers"]
+assert srv["env_http_headers"]["Authorization"] == "AXONFLOW_MCP_AUTHORIZATION"
+assert srv["env_http_headers"]["X-User-Token"] == "AXONFLOW_USER_TOKEN"
+assert srv["url"] == "http://agent.test:8080/api/v1/mcp-server"
+print("ok")' 2>&1)" || true
+  [ "$check" = "ok" ] && pass "$label: valid TOML with the current client header and both mappings" \
+    || fail "$label: config.toml check failed: $check"
+
+  cp "$cfg" "$WORK/after-first.toml"
+  env -u CODEX_HOME PATH="$WORK/bin:$PATH" HOME="$WORK/up-home" \
+    AXONFLOW_ENDPOINT="http://agent.test:8080" \
+    bash "$ROOT/scripts/install-mcp-with-headers.sh" >/dev/null 2>&1 \
+    || fail "$label: second installer run exited non-zero"
+  if cmp -s "$cfg" "$WORK/after-first.toml"; then
+    pass "$label: a second run leaves config.toml byte-identical"
+  else
+    fail "$label: a second run changed config.toml"
+    diff "$WORK/after-first.toml" "$cfg" | sed 's/^/      /'
+  fi
+}
+
+cat > "$WORK/fixture-old.toml" <<'TOML'
+# My Codex settings
+model = "o3"
+
+[mcp_servers.other]
+url = "https://other.example/mcp"
+
+[mcp_servers.other.env_http_headers]
+"X-License-Token" = "OTHER_SERVICE_TOKEN"
+"X-Custom" = "OTHER_CUSTOM"
+
+[mcp_servers.axonflow]
+url = "http://agent.test:8080/api/v1/mcp-server"
+
+[mcp_servers.axonflow.http_headers]
+"X-Axonflow-Client" = "codex-plugin/1.10.0"
+
+[mcp_servers.axonflow.env_http_headers]
+"X-License-Token" = "AXONFLOW_LICENSE_TOKEN"
+"Authorization" = "AXONFLOW_MCP_AUTHORIZATION"
+"X-User-Token" = "AXONFLOW_USER_TOKEN"
+"X-Team" = "MY_TEAM_HEADER"
+
+[profiles.work]
+model = "gpt-5"
+TOML
+cat > "$WORK/expected-env.txt" <<'TXT'
+"Authorization" = "AXONFLOW_MCP_AUTHORIZATION"
+"X-User-Token" = "AXONFLOW_USER_TOKEN"
+"X-Team" = "MY_TEAM_HEADER"
+
+TXT
+upgrade_leg "upgrade with the old mapping" "$WORK/fixture-old.toml" "$WORK/expected-env.txt"
+
+grep -v '"X-License-Token" = "AXONFLOW_LICENSE_TOKEN"' "$WORK/fixture-old.toml" > "$WORK/fixture-none.toml"
+upgrade_leg "install with no prior mapping" "$WORK/fixture-none.toml" "$WORK/expected-env.txt"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
