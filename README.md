@@ -499,13 +499,13 @@ Beyond the hook surface, the agent's MCP server exposes **15 tools** Codex can c
 
 | Tool | Free access | Hosted Starter access |
 |------|-------------|------------|
-| `axonflow_get_tenant_id` | Visible + callable — returns tenant_id, server-resolved tier, upgrade URL | Same |
+| `axonflow_get_tenant_id` | Visible + callable — returns tenant_id and server-resolved tier | Same |
 | `axonflow_list_hosted_starter_features` | Visible + callable — what Hosted Starter adds (servers before the rename call it `axonflow_list_pro_features`) | Same |
 | `axonflow_request_approval` | Visible + Free-tier weekly limit | Higher weekly limit |
 | `axonflow_create_tenant_policy` | Visible + Free-tier active-policy limit | Higher active-policy limit |
 | `axonflow_get_cost_estimate` | Filtered out of `tools/list` — a Hosted Starter feature | Visible + callable |
 
-When a Free-tier cap is hit on these tools, the agent returns a structured upgrade envelope (same shape as the 429 daily-quota envelope) and the plugin surfaces the upgrade prompt to stderr — see [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts) below.
+These tool results come from the AxonFlow server the plugin is connected to: Codex calls the server's MCP endpoint directly, and the plugin's hooks never see the results. So when a Free-tier cap is hit on one of these tools, Codex shows the limit envelope as the server returns it. The plugin's bundled skills tell the agent to state the limit facts (which limit, its numbers, when it resets), point at [getaxonflow.com/pricing](https://getaxonflow.com/pricing/), and never relay the server's wording or links. The hook-side prompt is described in [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts) below.
 
 See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/).
 
@@ -513,7 +513,7 @@ See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/)
 
 ## Free-tier limits and upgrade prompts
 
-When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals per rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints its own limit notice to stderr, plus, when the envelope names Hosted Starter, the envelope's upgrade link (never a direct payment link) — visible in Codex's hook log:
+When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals per rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints its own limit notice to stderr, plus, when the envelope names Hosted Starter, a link to the public pricing page (never the envelope's own links) — visible in Codex's hook log:
 
 ```
 [AxonFlow] Free-tier limit reached on AxonFlow; governed tool calls pause until it resets. It resets at 2026-12-01T00:00:00Z.

@@ -9,8 +9,8 @@
 #      doesn't spam every hook. The server's upgrade.wording is never
 #      repeated (servers before the Hosted Starter rename sold a retired
 #      plan in it). Only an envelope whose upgrade.tier is "HostedStarter"
-#      also gets an upgrade line, pointing at its buy_url, else compare_url,
-#      else the pricing page; a buy.stripe.com link is never printed.
+#      also gets an upgrade line, which always points at the public pricing
+#      page; the envelope's buy_url and compare_url are never printed.
 #   3. Honor the Retry-After header by stamping a throttle-until file —
 #      subsequent invocations short-circuit the network call locally
 #      until the deadline passes (matches the deadline carried in the
@@ -130,29 +130,6 @@ _axonflow_iso8601_to_epoch() {
   return 1
 }
 
-# _axonflow_upgrade_url <buy_url> <compare_url>
-#   The first of buy_url, compare_url that is an https URL and not a
-#   stripe.com payment link, else the pricing page.
-_axonflow_upgrade_url() {
-  local u
-  for u in "$1" "$2"; do
-    case "$u" in
-      https://*) ;;
-      *) continue ;;
-    esac
-    local host="${u#https://}"
-    host="${host%%/*}"
-    host="${host%%:*}"
-    host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
-    case "$host" in
-      stripe.com|*.stripe.com) continue ;;
-    esac
-    printf '%s' "$u"
-    return 0
-  done
-  printf '%s' "https://getaxonflow.com/pricing/"
-}
-
 # axonflow_handle_envelope_response <http_code> <body_file> <headers_file>
 #   Detects the structured Hosted limit envelope on the response and, when
 #   present:
@@ -188,7 +165,7 @@ axonflow_handle_envelope_response() {
   #  (b) JSON-RPC wrapped (403 returned via /api/v1/mcp-server tools/call
   #      gates): `{ "result": { "content": [ {"type":"text","text":"<json>"}],
   #      "isError": true } }` where the text payload is the envelope.
-  local limit_type upgrade_tier buy_url compare_url resets_at
+  local limit_type upgrade_tier resets_at
   limit_type=$(jq -r '.limit_type // empty' "$body_file" 2>/dev/null)
   if [ -z "$limit_type" ]; then
     # Try the JSON-RPC wrapped shape.
@@ -197,14 +174,10 @@ axonflow_handle_envelope_response() {
     if [ -n "$wrapped" ]; then
       limit_type=$(echo "$wrapped" | jq -r '.limit_type // empty' 2>/dev/null)
       upgrade_tier=$(echo "$wrapped" | jq -r '.upgrade.tier // empty' 2>/dev/null)
-      buy_url=$(echo "$wrapped" | jq -r '.upgrade.buy_url // empty' 2>/dev/null)
-      compare_url=$(echo "$wrapped" | jq -r '.upgrade.compare_url // empty' 2>/dev/null)
       resets_at=$(echo "$wrapped" | jq -r '.resets_at // empty' 2>/dev/null)
     fi
   else
     upgrade_tier=$(jq -r '.upgrade.tier // empty' "$body_file" 2>/dev/null)
-    buy_url=$(jq -r '.upgrade.buy_url // empty' "$body_file" 2>/dev/null)
-    compare_url=$(jq -r '.upgrade.compare_url // empty' "$body_file" 2>/dev/null)
     resets_at=$(jq -r '.resets_at // empty' "$body_file" 2>/dev/null)
   fi
 
@@ -245,7 +218,7 @@ axonflow_handle_envelope_response() {
     {
       echo "[AxonFlow] Free-tier limit reached on AxonFlow; governed tool calls pause until it resets.${resets}"
       if [ "$upgrade_tier" = "HostedStarter" ]; then
-        echo "[AxonFlow] Upgrade: $(_axonflow_upgrade_url "$buy_url" "$compare_url") (Hosted Starter)"
+        echo "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
       fi
     } >&2
   fi

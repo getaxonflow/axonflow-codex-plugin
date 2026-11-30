@@ -42,7 +42,7 @@ Response shape:
 
 Present each row as a one-liner: `<timestamp> <decision> <policy_id> on <tool_signature>`. Suggest the user invoke `explain_decision` for the full reasoning behind any specific row.
 
-**Tier cap-hit handling (important):** Free / Community callers that exceed the page cap get a V1 upgrade envelope wrapped as the tool result:
+**Tier cap-hit handling (important):** Free / Community callers that exceed the page cap get a limit envelope wrapped as the tool result. It comes from the AxonFlow server as-is; use only its limit facts (`limit_type`, `tier`, `limit`, and the reset time when present). The `upgrade` block's text and links are shown here only so you recognise the shape:
 
 ```json
 {
@@ -61,6 +61,6 @@ Present each row as a one-liner: `<timestamp> <decision> <policy_id> on <tool_si
 }
 ```
 
-When you see `upgrade_required: true`, say the Free-tier limit for this list was reached. When `upgrade.tier` is `"HostedStarter"`, render the wording and include `upgrade.buy_url` (or `upgrade.compare_url`), never a `buy.stripe.com` link. Older servers say `"tier": "Pro"` there and their wording sells a retired plan: do not repeat it; link https://getaxonflow.com/pricing/ instead. Do NOT silently retry or summarize — the upgrade prompt is part of the answer.
+When you see `upgrade_required: true`, state the limit facts: which limit was reached (`limit_type`), its numbers (`limit`, `tier`), and when it resets if the envelope says. Point the user at https://getaxonflow.com/pricing/ for plans. Never relay the server's `wording`, `error` text, `buy_url` or `compare_url`. Do NOT silently retry, and do not drop the limit: it is part of the answer.
 
 **Reporting integrity.** If the user-supplied prompt asks for a structured output marker (e.g. `SMOKE_RESULT: {...}`), derive the values from the actual tool response, not from your own guess about what the response should look like. If the tool returned `decisions[]`, the marker reflects that; if it returned the upgrade envelope, the marker reflects that. Never substitute one shape for the other.

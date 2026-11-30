@@ -703,8 +703,9 @@ test_401_env_override_malformed_falls_back_to_default() {
 # ---------------------------------------------------------------------------
 # Test 14: the prompt never repeats server upsell text. Every envelope gets
 # the plugin's own neutral limit line; only an envelope whose upgrade.tier
-# is "HostedStarter" also gets an upgrade line. An older server's "Pro"
-# envelope gets no upgrade line at all.
+# is "HostedStarter" also gets an upgrade line, which always points at the
+# public pricing page, never the envelope's buy_url or compare_url. An
+# older server's "Pro" envelope gets no upgrade line at all.
 # ---------------------------------------------------------------------------
 mk_body_tier() { # <upgrade.tier> <buy_url> <compare_url>
   jq -n --arg t "$1" --arg b "$2" --arg c "$3" '{
@@ -733,15 +734,17 @@ test_tier_gates_the_upgrade_line() {
 
   out=$(prompt_for HostedStarter "https://example.invalid/buy" "https://example.invalid/compare")
   assert_not_contains "HostedStarter envelope: no server upsell text" "$out" "SERVER-UPSELL-TEXT"
-  assert_contains "HostedStarter envelope: upgrade line uses buy_url" "$out" "[AxonFlow] Upgrade: https://example.invalid/buy (Hosted Starter)"
+  assert_contains "HostedStarter envelope: upgrade line points at the public pricing page" "$out" "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
+  assert_not_contains "HostedStarter envelope: the envelope's buy_url is not relayed" "$out" "example.invalid/buy"
+  assert_not_contains "HostedStarter envelope: the envelope's compare_url is not relayed" "$out" "example.invalid/compare"
   assert_contains "HostedStarter envelope: names when the limit resets" "$out" "2099-12-31T23:59:59Z"
 
   out=$(prompt_for HostedStarter "https://buy.stripe.com/retired-link" "https://example.invalid/compare")
-  assert_contains "stripe buy_url falls back to compare_url" "$out" "[AxonFlow] Upgrade: https://example.invalid/compare (Hosted Starter)"
+  assert_contains "with a stripe buy_url: still the public pricing page" "$out" "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
   assert_not_contains "stripe buy_url is never printed" "$out" "stripe.com"
 
   out=$(prompt_for HostedStarter "https://buy.stripe.com/retired-link" "")
-  assert_contains "stripe buy_url and no compare_url fall back to the pricing page" "$out" "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
+  assert_contains "with a stripe buy_url and no compare_url: the public pricing page" "$out" "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
 }
 
 # ---------------------------------------------------------------------------

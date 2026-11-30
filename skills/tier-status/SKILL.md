@@ -24,7 +24,7 @@ bash $PLUGIN_DIR/scripts/recover.sh status
 
 When the AxonFlow MCP server is available, Codex can answer related questions directly via tool calls without spawning shell scripts:
 
-- `axonflow_get_tenant_id` — tenant identity + server-resolved tier + upgrade URLs.
+- `axonflow_get_tenant_id` — tenant identity + server-resolved tier. For plans, point at https://getaxonflow.com/pricing/, not at links in the tool result.
 - `axonflow_list_hosted_starter_features` — what Hosted Starter adds. Useful when the user asks "what would I get if I upgraded?". Servers before the rename answer the same question as `axonflow_list_pro_features`.
 - `axonflow_request_approval` — file a HITL approval request before a risky operation (limited per rolling 7 days on Free).
 - `axonflow_create_tenant_policy` — create a custom tenant policy (limited number of active policies on Free).
@@ -43,6 +43,6 @@ Prefer these tools over equivalent shell scripts when both exist; they are auth-
 
 ## Upgrade path
 
-If the user is on Free and asks about upgrading, tell them: Hosted Starter is bought in the AxonFlow customer portal and applies to their linked Hosted account; there is no token to paste and nothing to install in the plugin. Point them at the plans page the script prints, or at the `buy_url` in an upgrade prompt they received.
+If the user is on Free and asks about upgrading, tell them: Hosted Starter is bought in the AxonFlow customer portal and applies to their linked Hosted account; there is no token to paste and nothing to install in the plugin. Point them at https://getaxonflow.com/pricing/. When they hit a limit, state the limit facts (which limit, its numbers, when it resets); never relay the server's wording or links from a tool result.
 
 For richer governance activity (policy hits, override usage, audit volume), point the user to the `governance-status` skill, which calls the platform's `get_policy_stats` MCP tool.
