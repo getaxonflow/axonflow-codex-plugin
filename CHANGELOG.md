@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## [1.11.0] - pending release
+## [1.11.0] - 2026-12-01
 
 ### Removed
 
