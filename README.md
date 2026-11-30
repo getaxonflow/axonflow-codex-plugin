@@ -425,7 +425,7 @@ Per-call hooks (terminal command governance) send your credentials on every requ
 bash scripts/install-mcp-with-headers.sh
 ```
 
-This registers AxonFlow as a codex MCP server AND patches your `~/.codex/config.toml` to inject `X-Axonflow-Client: codex-plugin/<version>` (static) plus `Authorization` and `X-User-Token` resolved from the `AXONFLOW_MCP_AUTHORIZATION` and `AXONFLOW_USER_TOKEN` env vars at MCP-session time (Codex omits any header whose env var is unset). The script is idempotent — safe to re-run after a plugin upgrade or credential rotation. It edits `config.toml` in place and rewrites only the lines it owns (the server `url` and these headers): a header you added to those tables, and every other table in the file, stays as it is.
+This registers AxonFlow as a codex MCP server AND patches your `~/.codex/config.toml` to inject `X-Axonflow-Client: codex-plugin/<version>` (static) plus `Authorization` and `X-User-Token` resolved from the `AXONFLOW_MCP_AUTHORIZATION` and `AXONFLOW_USER_TOKEN` env vars at MCP-session time (Codex omits any header whose env var is unset). The script is idempotent — safe to re-run after a plugin upgrade or credential rotation. It edits `config.toml` in place and rewrites only the lines it owns (the server `url` and these headers): a header you added to those tables, and every other table in the file, stays as it is, line endings included. It checks the result before writing, writes atomically, and keeps a one-time `config.toml.axonflow-backup`. It needs python3 3.11 or later (not the codex CLI), and it refuses, leaving the file untouched and exiting non-zero, a file it cannot edit safely (a byte-order mark, invalid UTF-8 or TOML, or no write permission).
 
 Verify with:
 
@@ -513,10 +513,10 @@ See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/)
 
 ## Free-tier limits and upgrade prompts
 
-When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals per rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints the envelope's wording and its own Hosted Starter link to stderr — visible in Codex's hook log:
+When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals per rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints its own limit notice to stderr, plus, when the envelope names Hosted Starter, the envelope's upgrade link (never a direct payment link) — visible in Codex's hook log:
 
 ```
-[AxonFlow] Daily limit reached on Free tier (200 events). Hosted Starter replaces the daily limit with a monthly allowance. Resets at midnight UTC.
+[AxonFlow] Free-tier limit reached on AxonFlow; governed tool calls pause until it resets. It resets at 2026-12-01T00:00:00Z.
 [AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)
 ```
 

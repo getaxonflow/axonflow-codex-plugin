@@ -260,8 +260,11 @@ if [ "$HELPER_RC" -ne 0 ]; then
   fail "axonflow_handle_envelope_response rc=$HELPER_RC (expected 0 — envelope detected)"
 fi
 
-if ! grep -qF "$EXPECTED_WORDING" "$HELPER_ERR"; then
-  fail "helper stderr missing locked wording '$EXPECTED_WORDING'"
+# The helper prints its own limit line and never repeats the server's
+# upsell wording.
+HELPER_LINE="Free-tier limit reached on AxonFlow"
+if ! grep -qF "$HELPER_LINE" "$HELPER_ERR" || grep -qF "$EXPECTED_WORDING" "$HELPER_ERR"; then
+  fail "helper stderr missing its limit line '$HELPER_LINE', or repeats the server wording"
   echo "--- helper_stderr.log ---"
   cat "$HELPER_ERR"
   echo "--- end ---"
@@ -321,7 +324,7 @@ HELPER_ERR2="$EVIDENCE/helper_stderr_run2.log"
   . "$HELPER"
   axonflow_handle_envelope_response "$TRIP_HTTP" "$ENVELOPE_BODY" "$ENVELOPE_HEADERS"
 ) >/dev/null 2>"$HELPER_ERR2"
-if grep -qF "$EXPECTED_WORDING" "$HELPER_ERR2"; then
+if grep -qF "$HELPER_LINE" "$HELPER_ERR2"; then
   fail "wording was re-emitted on second handler invocation — once-per-day stamp not honoured"
 fi
 

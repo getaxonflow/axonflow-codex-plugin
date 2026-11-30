@@ -13,6 +13,11 @@
 #   6. on an upgrade, removes an existing "X-License-Token" mapping and only
 #      that line: every other header in the table and every other table in
 #      the file stay byte-identical, and a re-run changes nothing (legs 7-8).
+#   7. handles inline-table, dotted-key and inline-server spellings, keeps
+#      CRLF line endings, refuses (exit non-zero, file untouched) a BOM, a
+#      read-only file, invalid UTF-8 and a missing python3, needs no codex
+#      CLI, writes atomically through a symlink with a one-time backup, and
+#      escapes the endpoint (legs 9-19).
 #
 # Codex resolves env_http_headers itself at MCP-session time and OMITS a
 # header whose env var is unset — so this mapping is byte-identical for
@@ -368,6 +373,241 @@ upgrade_leg "upgrade with the old mapping" "$WORK/fixture-old.toml" "$WORK/expec
 
 grep -v '"X-License-Token" = "AXONFLOW_LICENSE_TOKEN"' "$WORK/fixture-old.toml" > "$WORK/fixture-none.toml"
 upgrade_leg "install with no prior mapping" "$WORK/fixture-none.toml" "$WORK/expected-env.txt"
+
+# 9) - 11) Other TOML spellings of the same server. TOML lets the header
+#    tables be written as inline tables, as dotted keys, or the whole server
+#    as one inline table under [mcp_servers]. The installer must handle each
+#    one: the mapping goes, the user's own header stays, the result is valid
+#    TOML whose content outside the axonflow server is unchanged, and a
+#    second run is a no-op. When the codex CLI is on PATH, `codex mcp list`
+#    must also accept the result (a duplicate table makes it fail).
+cat > "$WORK/semantic.py" <<'PY'
+import sys, tomllib
+# argv: <before> <after> <expected url>. Checks the AFTER file's axonflow
+# server and that everything outside it parses to the same data as BEFORE.
+before, after, url = sys.argv[1], sys.argv[2], sys.argv[3]
+b = tomllib.load(open(before, "rb"))
+a = tomllib.load(open(after, "rb"))
+srv = a["mcp_servers"]["axonflow"]
+env = srv.get("env_http_headers", {})
+http = srv.get("http_headers", {})
+assert srv["url"] == url, ("url", srv.get("url"))
+assert not any(k.lower() == "x-license-token" for k in env), ("env", env)
+assert "AXONFLOW_LICENSE_TOKEN" not in env.values(), ("env", env)
+assert env.get("X-Team") == "MY_TEAM_HEADER", ("user header lost", env)
+assert env.get("Authorization") == "AXONFLOW_MCP_AUTHORIZATION", env
+assert env.get("X-User-Token") == "AXONFLOW_USER_TOKEN", env
+assert http.get("X-Axonflow-Client", "").startswith("codex-plugin/"), http
+for d in (a, b):
+    d.get("mcp_servers", {}).pop("axonflow", None)
+assert a == b, ("content outside the axonflow server changed", a, b)
+print("ok")
+PY
+
+form_leg() { # <label> <fixture>
+  local label="$1" fixture="$2" home="$WORK/form-home" rc
+  rm -rf "$home"; mkdir -p "$home/.codex"
+  cp "$fixture" "$home/.codex/config.toml"
+  env -u CODEX_HOME PATH="$WORK/bin:$PATH" HOME="$home" AXONFLOW_ENDPOINT="http://agent.test:8080" \
+    bash "$ROOT/scripts/install-mcp-with-headers.sh" >"$WORK/form.out" 2>&1
+  rc=$?
+  if [ "$rc" != "0" ]; then
+    fail "$label: installer exited $rc: $(tail -2 "$WORK/form.out")"
+    return
+  fi
+  local check
+  check="$(python3 "$WORK/semantic.py" "$fixture" "$home/.codex/config.toml" "http://agent.test:8080/api/v1/mcp-server" 2>&1)" || true
+  if [ "$check" = "ok" ]; then
+    pass "$label: valid TOML, mapping gone, user header kept, nothing outside the server changed"
+  else
+    fail "$label: $check"
+    echo "---- config.toml ----"; cat "$home/.codex/config.toml"; echo "---------------------"
+  fi
+  cp "$home/.codex/config.toml" "$WORK/form-first.toml"
+  env -u CODEX_HOME PATH="$WORK/bin:$PATH" HOME="$home" AXONFLOW_ENDPOINT="http://agent.test:8080" \
+    bash "$ROOT/scripts/install-mcp-with-headers.sh" >/dev/null 2>&1
+  cmp -s "$home/.codex/config.toml" "$WORK/form-first.toml" \
+    && pass "$label: a second run leaves config.toml byte-identical" \
+    || fail "$label: a second run changed config.toml"
+  if [ -n "$REAL_CODEX" ]; then
+    if CODEX_HOME="$home/.codex" "$REAL_CODEX" mcp list >"$WORK/codex-list.out" 2>&1; then
+      pass "$label: the real codex CLI accepts the result (codex mcp list)"
+    else
+      fail "$label: codex mcp list refused the result: $(head -3 "$WORK/codex-list.out")"
+    fi
+  fi
+}
+REAL_CODEX=""
+for d in $(printf '%s' "$PATH" | tr ':' ' '); do
+  [ "$d" = "$WORK/bin" ] && continue
+  if [ -x "$d/codex" ]; then REAL_CODEX="$d/codex"; break; fi
+done
+[ -n "$REAL_CODEX" ] || echo "  NOTE: no real codex CLI on PATH; the codex mcp list checks are skipped"
+
+cat > "$WORK/fixture-inline.toml" <<'TOML'
+model = "o3"
+
+[mcp_servers.other]
+url = "https://other.example/mcp"
+env_http_headers = { "X-License-Token" = "OTHER_SERVICE_TOKEN" }
+
+[mcp_servers.axonflow]
+url = "http://old.example/api/v1/mcp-server"
+http_headers = { "X-Axonflow-Client" = "codex-plugin/1.10.0" }
+env_http_headers = { "X-License-Token" = "AXONFLOW_LICENSE_TOKEN", "Authorization" = "AXONFLOW_MCP_AUTHORIZATION", "X-User-Token" = "AXONFLOW_USER_TOKEN", "X-Team" = "MY_TEAM_HEADER" }
+
+[profiles.work]
+model = "gpt-5"
+TOML
+form_leg "inline header tables" "$WORK/fixture-inline.toml"
+
+cat > "$WORK/fixture-dotted.toml" <<'TOML'
+model = "o3"
+
+[mcp_servers.axonflow]
+url = "http://old.example/api/v1/mcp-server"
+http_headers."X-Axonflow-Client" = "codex-plugin/1.10.0"
+env_http_headers."X-License-Token" = "AXONFLOW_LICENSE_TOKEN"
+env_http_headers."Authorization" = "AXONFLOW_MCP_AUTHORIZATION"
+env_http_headers."X-User-Token" = "AXONFLOW_USER_TOKEN"
+env_http_headers."X-Team" = "MY_TEAM_HEADER"
+
+[profiles.work]
+model = "gpt-5"
+TOML
+form_leg "dotted header keys" "$WORK/fixture-dotted.toml"
+
+cat > "$WORK/fixture-server-inline.toml" <<'TOML'
+model = "o3"
+
+[mcp_servers]
+other = { url = "https://other.example/mcp" }
+axonflow = { url = "http://old.example/api/v1/mcp-server", http_headers = { "X-Axonflow-Client" = "codex-plugin/1.10.0" }, env_http_headers = { "X-License-Token" = "AXONFLOW_LICENSE_TOKEN", "Authorization" = "AXONFLOW_MCP_AUTHORIZATION", "X-User-Token" = "AXONFLOW_USER_TOKEN", "X-Team" = "MY_TEAM_HEADER" } }
+
+[profiles.work]
+model = "gpt-5"
+TOML
+form_leg "whole server as an inline table" "$WORK/fixture-server-inline.toml"
+
+# 12) CRLF line endings are kept: every line still ends in CRLF, the mapping
+#     line is gone, and the bytes outside the axonflow tables are unchanged.
+python3 -c 'import sys; d=open(sys.argv[1],"rb").read().replace(b"\r\n",b"\n").replace(b"\n",b"\r\n"); open(sys.argv[2],"wb").write(d)' \
+  "$WORK/fixture-old.toml" "$WORK/fixture-crlf.toml"
+rm -rf "$WORK/crlf-home"; mkdir -p "$WORK/crlf-home/.codex"
+cp "$WORK/fixture-crlf.toml" "$WORK/crlf-home/.codex/config.toml"
+env -u CODEX_HOME PATH="$WORK/bin:$PATH" HOME="$WORK/crlf-home" AXONFLOW_ENDPOINT="http://agent.test:8080" \
+  bash "$ROOT/scripts/install-mcp-with-headers.sh" >/dev/null 2>&1 || fail "CRLF: installer exited non-zero"
+CRLF_CFG="$WORK/crlf-home/.codex/config.toml"
+if python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); sys.exit(0 if d.count(b"\n")==d.count(b"\r\n") and d.count(b"\n")>0 else 1)' "$CRLF_CFG"; then
+  pass "CRLF: every line of the result still ends in CRLF"
+else
+  fail "CRLF: the result has bare LF line endings"
+fi
+if [ "$(python3 "$WORK/split.py" "$CRLF_CFG" outside | od -c)" = "$(python3 "$WORK/split.py" "$WORK/fixture-crlf.toml" outside | od -c)" ] \
+   && ! grep -qi 'x-license-token" = "AXONFLOW_LICENSE_TOKEN' "$CRLF_CFG"; then
+  pass "CRLF: mapping removed, bytes outside the axonflow tables unchanged"
+else
+  fail "CRLF: mapping still there or bytes outside the axonflow tables changed"
+fi
+
+# 13) - 16) Files the installer must refuse, leaving them byte-identical and
+#     exiting non-zero without claiming success.
+refuse_leg() { # <label> <prepare-fn> [extra env ...]
+  local label="$1" prep="$2"; shift 2
+  local home="$WORK/refuse-home" rc
+  rm -rf "$home"; mkdir -p "$home/.codex"
+  "$prep" "$home/.codex/config.toml"
+  rm -f "$WORK/refuse-before"; cp -p "$home/.codex/config.toml" "$WORK/refuse-before"
+  env -u CODEX_HOME PATH="$WORK/bin:$PATH" HOME="$home" AXONFLOW_ENDPOINT="http://agent.test:8080" "$@" \
+    bash "$ROOT/scripts/install-mcp-with-headers.sh" >"$WORK/refuse.out" 2>&1
+  rc=$?
+  if [ "$rc" != "0" ] && cmp -s "$home/.codex/config.toml" "$WORK/refuse-before" \
+     && ! grep -q 'MCP server registered' "$WORK/refuse.out"; then
+    pass "$label: refused (exit $rc), file untouched, no success message: $(grep -m1 ERROR "$WORK/refuse.out")"
+  else
+    fail "$label: exit $rc, file $(cmp -s "$home/.codex/config.toml" "$WORK/refuse-before" && echo untouched || echo CHANGED), output: $(tr '\n' ' ' < "$WORK/refuse.out" | head -c 300)"
+  fi
+  chmod -R u+w "$home" 2>/dev/null
+}
+prep_bom() { printf '\xef\xbb\xbf' > "$1"; cat "$WORK/fixture-old.toml" >> "$1"; }
+prep_readonly() { cp "$WORK/fixture-old.toml" "$1"; chmod 0444 "$1"; }
+prep_badutf8() { cp "$WORK/fixture-old.toml" "$1"; printf '# caf\xe9\n' >> "$1"; }
+refuse_leg "UTF-8 BOM" prep_bom
+refuse_leg "read-only config.toml" prep_readonly
+refuse_leg "invalid UTF-8" prep_badutf8
+
+# A PATH that has everything the installer needs except python3 (and except
+# codex, which the installer must no longer require).
+mkdir -p "$WORK/nopy"
+for d in /usr/bin /bin; do
+  for f in "$d"/*; do
+    b="$(basename "$f")"
+    case "$b" in python3*|python|codex) continue ;; esac
+    [ -e "$WORK/nopy/$b" ] || ln -s "$f" "$WORK/nopy/$b"
+  done
+done
+ln -sf "$(command -v jq)" "$WORK/nopy/jq"
+# The fake codex stays reachable here, so this leg tests python3 alone.
+ln -sf "$WORK/bin/codex" "$WORK/nopy/codex"
+rm -rf "$WORK/nopy-home"; mkdir -p "$WORK/nopy-home/.codex"; cp "$WORK/fixture-old.toml" "$WORK/nopy-home/.codex/config.toml"
+env -i HOME="$WORK/nopy-home" PATH="$WORK/nopy" AXONFLOW_ENDPOINT="http://agent.test:8080" \
+  /bin/bash "$ROOT/scripts/install-mcp-with-headers.sh" >"$WORK/nopy.out" 2>&1
+NOPY_RC=$?
+if [ "$NOPY_RC" != "0" ] && cmp -s "$WORK/nopy-home/.codex/config.toml" "$WORK/fixture-old.toml" \
+   && ! grep -q 'MCP server registered' "$WORK/nopy.out"; then
+  pass "no python3 on PATH: refused (exit $NOPY_RC), file untouched: $(grep -m1 ERROR "$WORK/nopy.out")"
+else
+  fail "no python3 on PATH: exit $NOPY_RC, output: $(tr '\n' ' ' < "$WORK/nopy.out" | head -c 300)"
+fi
+
+# 17) No codex CLI on PATH: the installer only edits config.toml, so it must
+#     not require one.
+mkdir -p "$WORK/nocodex"
+for f in "$WORK/nopy"/*; do
+  [ "$(basename "$f")" = codex ] && continue
+  ln -s "$(readlink "$f")" "$WORK/nocodex/$(basename "$f")" 2>/dev/null
+done
+ln -sf "$(command -v python3)" "$WORK/nocodex/python3"
+rm -rf "$WORK/nocodex-home"; mkdir -p "$WORK/nocodex-home/.codex"
+env -i HOME="$WORK/nocodex-home" PATH="$WORK/nocodex" AXONFLOW_ENDPOINT="http://agent.test:8080" \
+  /bin/bash "$ROOT/scripts/install-mcp-with-headers.sh" >"$WORK/nocodex.out" 2>&1 \
+  && grep -q 'X-Axonflow-Client' "$WORK/nocodex-home/.codex/config.toml" 2>/dev/null \
+  && pass "no codex CLI on PATH: installs anyway" \
+  || fail "no codex CLI on PATH: $(tr '\n' ' ' < "$WORK/nocodex.out" | head -c 300)"
+
+# 18) A symlinked config.toml stays a symlink, its target keeps its mode, the
+#     write leaves no temp file behind, and a one-time backup of the previous
+#     content is kept.
+rm -rf "$WORK/link-home"; mkdir -p "$WORK/link-home/.codex" "$WORK/link-real"
+cp "$WORK/fixture-old.toml" "$WORK/link-real/config.toml"; chmod 0640 "$WORK/link-real/config.toml"
+ln -s "$WORK/link-real/config.toml" "$WORK/link-home/.codex/config.toml"
+env -u CODEX_HOME PATH="$WORK/bin:$PATH" HOME="$WORK/link-home" AXONFLOW_ENDPOINT="http://agent.test:8080" \
+  bash "$ROOT/scripts/install-mcp-with-headers.sh" >/dev/null 2>&1 || fail "symlink: installer exited non-zero"
+LINK_MODE="$(stat -f '%Lp' "$WORK/link-real/config.toml" 2>/dev/null || stat -c '%a' "$WORK/link-real/config.toml")"
+BACKUPS="$(ls "$WORK/link-real" | grep -c 'axonflow-backup' || true)"
+STRAY="$(ls -a "$WORK/link-real" "$WORK/link-home/.codex" | grep -c '\.tmp' || true)"
+if [ -L "$WORK/link-home/.codex/config.toml" ] && [ "$LINK_MODE" = "640" ] && [ "$BACKUPS" = "1" ] && [ "$STRAY" = "0" ] \
+   && cmp -s "$WORK/link-real/$(ls "$WORK/link-real" | grep axonflow-backup)" "$WORK/fixture-old.toml" \
+   && ! grep -q 'AXONFLOW_LICENSE_TOKEN' "$WORK/link-real/config.toml"; then
+  pass "symlink: still a symlink, target mode 640, one backup of the old content, no temp file left"
+else
+  fail "symlink: link=$([ -L "$WORK/link-home/.codex/config.toml" ] && echo yes || echo no) mode=$LINK_MODE backups=$BACKUPS stray=$STRAY"
+fi
+env -u CODEX_HOME PATH="$WORK/bin:$PATH" HOME="$WORK/link-home" AXONFLOW_ENDPOINT="http://other.test:9090" \
+  bash "$ROOT/scripts/install-mcp-with-headers.sh" >/dev/null 2>&1
+[ "$(ls "$WORK/link-real" | grep -c 'axonflow-backup')" = "1" ] \
+  && pass "symlink: a later run that changes the file keeps the single original backup" \
+  || fail "symlink: a later run created another backup"
+
+# 19) The endpoint is escaped into TOML, never pasted raw.
+rm -rf "$WORK/esc-home"; mkdir -p "$WORK/esc-home/.codex"
+ESC_EP='http://agent.test:8080/x"y\z'
+env -u CODEX_HOME PATH="$WORK/bin:$PATH" HOME="$WORK/esc-home" AXONFLOW_ENDPOINT="$ESC_EP" \
+  bash "$ROOT/scripts/install-mcp-with-headers.sh" >/dev/null 2>&1
+GOT_URL="$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))["mcp_servers"]["axonflow"]["url"])' "$WORK/esc-home/.codex/config.toml" 2>&1)"
+[ "$GOT_URL" = "${ESC_EP}/api/v1/mcp-server" ] \
+  && pass "endpoint with a quote and a backslash is escaped (url reads back exactly)" \
+  || fail "endpoint escaping: got '$GOT_URL'"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

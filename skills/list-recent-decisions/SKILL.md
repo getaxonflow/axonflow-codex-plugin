@@ -61,6 +61,6 @@ Present each row as a one-liner: `<timestamp> <decision> <policy_id> on <tool_si
 }
 ```
 
-When you see `upgrade_required: true`, render the wording verbatim and include the `upgrade.buy_url` (or `upgrade.compare_url`). Older servers say `"tier": "Pro"` in the `upgrade` block where newer ones say `"HostedStarter"`; both name the same Hosted Starter plan. Do NOT silently retry or summarize — the upgrade prompt is part of the answer.
+When you see `upgrade_required: true`, say the Free-tier limit for this list was reached. When `upgrade.tier` is `"HostedStarter"`, render the wording and include `upgrade.buy_url` (or `upgrade.compare_url`), never a `buy.stripe.com` link. Older servers say `"tier": "Pro"` there and their wording sells a retired plan: do not repeat it; link https://getaxonflow.com/pricing/ instead. Do NOT silently retry or summarize — the upgrade prompt is part of the answer.
 
 **Reporting integrity.** If the user-supplied prompt asks for a structured output marker (e.g. `SMOKE_RESULT: {...}`), derive the values from the actual tool response, not from your own guess about what the response should look like. If the tool returned `decisions[]`, the marker reflects that; if it returned the upgrade envelope, the marker reflects that. Never substitute one shape for the other.

@@ -48,8 +48,10 @@
 
 set -uo pipefail
 
-if ! command -v codex >/dev/null 2>&1; then
-  echo "ERROR: codex CLI not on PATH. Install codex first." >&2
+# The installer edits config.toml itself; it needs python3 (3.11+, for
+# tomllib), not the codex CLI.
+if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import tomllib' >/dev/null 2>&1; then
+  echo "ERROR: python3 3.11 or later is required to edit ~/.codex/config.toml safely; nothing was changed." >&2
   exit 1
 fi
 
@@ -57,8 +59,8 @@ fi
 # config wherever it points, so the patcher below must edit the SAME file or
 # the tables land in a config codex never reads.
 CONFIG="${CODEX_HOME:-${HOME}/.codex}/config.toml"
-mkdir -p "$(dirname "$CONFIG")" && touch "$CONFIG" || {
-  echo "ERROR: cannot write $CONFIG" >&2
+mkdir -p "$(dirname "$CONFIG")" || {
+  echo "ERROR: cannot create $(dirname "$CONFIG"); nothing was changed." >&2
   exit 1
 }
 ENDPOINT="${AXONFLOW_ENDPOINT:-http://localhost:8080}"
@@ -91,25 +93,38 @@ CLIENT_HEADER="codex-plugin/${PLUGIN_VERSION}"
 # shellcheck disable=SC1091
 . "${PLUGIN_DIR}/scripts/pep-handshake.sh"
 
+# The edit is checked before anything is written: the result must parse as
+# TOML, carry the managed keys and no X-License-Token, and leave everything
+# outside [mcp_servers.axonflow] as it was. It is then written atomically
+# (temp file in the same directory, fsync, rename), keeping the file's mode
+# and following a symlink to its target, with a one-time backup of the
+# previous content beside it (config.toml.axonflow-backup). Line endings are
+# kept; a file with a byte-order mark, invalid UTF-8, invalid TOML or no
+# write permission is refused and left untouched.
 python3 - "$CONFIG" "$CLIENT_HEADER" "${AXONFLOW_PEP_HANDSHAKE:-}" "${ENDPOINT}/api/v1/mcp-server" <<'PY'
-import sys, re, pathlib
-config_path, client_header = sys.argv[1], sys.argv[2]
-pep_handshake = sys.argv[3] if len(sys.argv) > 3 else ""
-server_url = sys.argv[4]
-path = pathlib.Path(config_path)
-text = path.read_text()
+import os, re, sys, tempfile, tomllib
 
-# The server table and its two header tables, and the keys this installer
-# owns inside them. A key the installer owns is rewritten on every run; any other line
-# in those tables (a header the user added, a comment, a blank line) and
-# every other table in the file are left byte-identical.
+config_path, client_header, pep_handshake, server_url = sys.argv[1:5]
+
+def die(msg, code=1):
+    sys.stderr.write(f"ERROR: {msg}\n")
+    sys.stderr.write(f"ERROR: {config_path} was left unchanged.\n")
+    sys.exit(code)
+
+# The server and its two header tables, and the keys this installer owns in
+# each. A key the installer owns is rewritten on every run; anything else in
+# the file (a header the user added, comments, blank lines, other tables)
+# keeps its bytes, line endings included.
+#
+# X-License-Token is owned so that it is removed and never written again:
+# the licence token is retired and the platform ignores it.
 #
 # ABSENT, not empty, for the PEP handshake: a header PRESENT with an empty
-# value is MALFORMED to the platform and refuses the request; an absent one
-# is the unconfigured behaviour.
-BASE = "mcp_servers.axonflow"
-HTTP = "mcp_servers.axonflow.http_headers"
-ENV = "mcp_servers.axonflow.env_http_headers"
+# value is MALFORMED to the platform and refuses the request.
+BASE = ("mcp_servers", "axonflow")
+HTTP = BASE + ("http_headers",)
+ENV = BASE + ("env_http_headers",)
+NODES = (BASE, HTTP, ENV)
 managed = {
     BASE: [("url", server_url)],
     HTTP: [("X-Axonflow-Client", client_header)]
@@ -117,79 +132,280 @@ managed = {
     ENV: [("Authorization", "AXONFLOW_MCP_AUTHORIZATION"),
           ("X-User-Token", "AXONFLOW_USER_TOKEN")],
 }
-# Keys removed from the tables and never written again. X-License-Token
-# mapped AXONFLOW_LICENSE_TOKEN; the licence token is retired and the
-# platform ignores it, so an install that still exports the variable must
-# not keep sending it.
-owned_keys = {
+owned = {
     BASE: {"url"},
     HTTP: {"x-axonflow-client", "x-axonflow-pep-handshake"},
     ENV: {"authorization", "x-user-token", "x-license-token"},
 }
 
-header_re = re.compile(r'^\s*\[\s*([^\[\]]+?)\s*\]\s*(#.*)?$')
-array_header_re = re.compile(r'^\s*\[\[')
-key_re = re.compile(r'''^\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*=''')
+# ---- read ---------------------------------------------------------------
+real = os.path.realpath(config_path)
+exists = os.path.exists(real)
+raw = b""
+if exists:
+    if not os.access(real, os.W_OK):
+        die("config.toml is not writable; fix its permissions and re-run.")
+    try:
+        with open(real, "rb") as f:
+            raw = f.read()
+    except OSError as e:
+        die(f"cannot read config.toml: {e}")
+if raw.startswith(b"\xef\xbb\xbf"):
+    die("config.toml starts with a UTF-8 byte-order mark, which this installer does not edit. "
+        "Remove the BOM (or re-save the file as UTF-8 without BOM) and re-run.")
+try:
+    text = raw.decode("utf-8")
+except UnicodeDecodeError as e:
+    die(f"config.toml is not valid UTF-8 ({e}).")
+try:
+    before = tomllib.loads(text)
+except tomllib.TOMLDecodeError as e:
+    die(f"config.toml is not valid TOML ({e}); fix it and re-run.")
 
-def table_name(raw):
-    # Normalise `mcp_servers . "axonflow" . env_http_headers` to dotted form.
-    parts = [p.strip().strip('"').strip("'") for p in raw.split(".")]
-    return ".".join(parts)
+eol = "\r\n" if "\r\n" in text else "\n"
 
-def line_key(line):
-    m = key_re.match(line)
-    if not m:
-        return None
-    return next(g for g in m.groups() if g is not None).lower()
+# ---- TOML helpers -------------------------------------------------------
+def q(s):
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif o < 0x20 or o == 0x7F:
+            out.append("\\u%04X" % o)
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
 
-def render(name):
-    if name == BASE:
-        return "".join(f'{k} = "{v}"\n' for k, v in managed[name])
-    return "".join(f'"{k}" = "{v}"\n' for k, v in managed[name])
+BARE = re.compile(r"^[A-Za-z0-9_-]+$")
 
+def key(k):
+    return k if BARE.match(k) else q(k)
+
+def value(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, str):
+        return q(v)
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        r = repr(v)
+        return {"inf": "inf", "-inf": "-inf", "nan": "nan"}.get(r, r)
+    if isinstance(v, list):
+        return "[" + ", ".join(value(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return inline(v)
+    raise ValueError(f"cannot re-serialise a {type(v).__name__} value")
+
+def inline(d):
+    if not d:
+        return "{}"
+    return "{ " + ", ".join(f"{key(k)} = {value(v)}" for k, v in d.items()) + " }"
+
+def apply(node, d):
+    """Drop owned keys from d (case-insensitive) and add the managed ones."""
+    d = {k: v for k, v in d.items() if k.lower() not in owned[node]}
+    for k, v in managed[node]:
+        d[k] = v
+    return d
+
+def render(node, prefix=""):
+    if node == BASE:
+        return "".join(f"{prefix}{k} = {q(v)}{eol}" for k, v in managed[node])
+    return "".join(f"{prefix}{q(k)} = {q(v)}{eol}" for k, v in managed[node])
+
+# Key-path tokenizer: returns [(name, end_index)] for a dotted key starting
+# at pos, and the index just past it, or None.
+SEG = re.compile(r'\s*(?:"((?:[^"\\]|\\.)*)"|\'([^\']*)\'|([A-Za-z0-9_-]+))\s*')
+
+def unescape(s):
+    return tomllib.loads(f'x = "{s}"')["x"]
+
+def keypath(line, pos):
+    segs = []
+    while True:
+        m = SEG.match(line, pos)
+        if not m:
+            return None
+        if m.group(1) is not None:
+            name = unescape(m.group(1))
+        elif m.group(2) is not None:
+            name = m.group(2)
+        else:
+            name = m.group(3)
+        end_name = m.end() - (len(m.group(0)) - len(m.group(0).rstrip()))
+        segs.append((name, end_name))
+        pos = m.end()
+        if pos < len(line) and line[pos] == ".":
+            pos += 1
+            continue
+        return segs, pos
+
+HEADER = re.compile(r"^\s*\[(?!\[)")
+ARRAY_HEADER = re.compile(r"^\s*\[\[")
+
+# ---- line pass ----------------------------------------------------------
 lines = text.splitlines(keepends=True)
 out = []
-current = None          # name of the table the current line belongs to
-seen = set()            # managed tables already emitted once
-skipping = False        # inside a duplicate managed table: drop it
+table = ()               # current table path
+form = {}                # node -> "table" | "inline" | "dotted"
+skipping = False         # inside a duplicate [table] for a node: drop it
 for line in lines:
-    if array_header_re.match(line):
-        current, skipping = None, False
+    body = line.rstrip("\r\n")
+    end = line[len(body):] or eol
+    if ARRAY_HEADER.match(line):
+        table, skipping = None, False
         out.append(line)
         continue
-    m = header_re.match(line)
-    if m:
-        name = table_name(m.group(1))
-        current = name if name in managed else None
-        skipping = False
-        if current:
-            if current in seen:
-                # A second copy of a table this installer owns (an older
-                # installer could leave one) makes the file invalid TOML.
-                skipping = True
+    if HEADER.match(line):
+        kp = keypath(body, body.index("[") + 1)
+        if not kp or kp[1] >= len(body) or body[kp[1]] != "]":
+            die("could not parse a table header line in config.toml.")
+        path = tuple(n for n, _ in kp[0])
+        table, skipping = path, False
+        if path in NODES:
+            if form.get(path) == "table":
+                skipping = True  # an older installer could leave a duplicate
                 continue
-            seen.add(current)
-            out.append(line if line.endswith("\n") else line + "\n")
-            out.append(render(current))
+            form[path] = "table"
+            out.append(body + end)
+            out.append(render(path))
             continue
         out.append(line)
         continue
     if skipping:
         continue
-    if current and line_key(line) in owned_keys[current]:
+    kp = keypath(body, 0) if table is not None else None
+    if not kp or kp[1] >= len(body) or body[kp[1]] != "=":
+        out.append(line)
+        continue
+    segs, eq = kp
+    full = table + tuple(n for n, _ in segs)
+    rest = body[eq + 1:]
+    # The whole server, or one header table, written as an inline table.
+    if full in NODES and rest.lstrip().startswith("{"):
+        try:
+            val = tomllib.loads("v = " + rest)["v"]
+        except tomllib.TOMLDecodeError as e:
+            die(f"could not parse the inline table for {'.'.join(full)} ({e}).")
+        if full == BASE:
+            val = apply(BASE, val)
+            for node in (HTTP, ENV):
+                val[node[-1]] = apply(node, val.get(node[-1], {}))
+                form[node] = "inline"
+        else:
+            val = apply(full, val)
+        form[full] = "inline"
+        try:
+            out.append(body[:eq + 1] + " " + inline(val) + end)
+        except ValueError as e:
+            die(f"{e} in {'.'.join(full)}.")
+        continue
+    # A dotted key under a node, written from a table above it.
+    # Outer nodes first, so `axonflow.env_http_headers."X" = ...` under
+    # [mcp_servers] also registers the server's url beside it.
+    handled = False
+    for node in NODES:
+        n = len(node)
+        if len(full) > n and full[:n] == node and len(table) < n:
+            if form.get(node) is None:
+                form[node] = "dotted"
+                # Same spelling of the path the user wrote, up to the node.
+                idx = n - len(table) - 1
+                prefix = body[:segs[idx][1]] + "."
+                out.append(render(node, prefix))
+            if len(full) == n + 1 and full[n].lower() in owned[node]:
+                handled = True
+    if handled:
+        continue
+    # A key the installer owns directly inside a node's own [table].
+    if table in NODES and len(full) == len(table) + 1 and full[-1].lower() in owned[table]:
         continue
     out.append(line)
 
-text = "".join(out)
-missing = [n for n in (BASE, HTTP, ENV) if n not in seen]
+new = "".join(out)
+missing = [n for n in NODES if n not in form]
 if missing:
-    if text and not text.endswith("\n"):
-        text += "\n"
-    for name in missing:
-        text += ("\n" if text else "") + f"[{name}]\n" + render(name)
-path.write_text(text)
+    if new and not new.endswith(("\n", "\r")):
+        new += eol
+    for node in missing:
+        new += (eol if new else "") + "[" + ".".join(key(k) for k in node) + "]" + eol + render(node)
+
+# ---- verify before writing ----------------------------------------------
+try:
+    after = tomllib.loads(new)
+except tomllib.TOMLDecodeError as e:
+    die(f"the edited config.toml would not be valid TOML ({e}); nothing was written. "
+        "Please report this with the [mcp_servers.axonflow] part of your config.")
+srv = after.get("mcp_servers", {}).get("axonflow", {})
+envh, httph = srv.get("env_http_headers", {}), srv.get("http_headers", {})
+problems = []
+if srv.get("url") != server_url:
+    problems.append("url")
+if any(k.lower() == "x-license-token" for k in envh) or any(k.lower() == "x-license-token" for k in httph):
+    problems.append("X-License-Token still mapped")
+for node, d in ((HTTP, httph), (ENV, envh)):
+    for k, v in managed[node]:
+        if d.get(k) != v:
+            problems.append(k)
+b2, a2 = dict(before), dict(after)
+for d in (b2, a2):
+    if isinstance(d.get("mcp_servers"), dict):
+        d["mcp_servers"] = {k: v for k, v in d["mcp_servers"].items() if k != "axonflow"}
+        if not d["mcp_servers"]:
+            d.pop("mcp_servers")
+if a2 != b2:
+    problems.append("content outside [mcp_servers.axonflow] would change")
+if problems:
+    die("the edited config.toml failed its own check (" + ", ".join(problems) + "); nothing was written.")
+
+if new == text:
+    print(f"axonflow MCP server already registered at {server_url} (client={client_header}); config.toml unchanged")
+    sys.exit(0)
+
+# ---- write atomically ---------------------------------------------------
+d = os.path.dirname(real) or "."
+mode = (os.stat(real).st_mode & 0o7777) if exists else 0o600
+try:
+    if exists:
+        backup = real + ".axonflow-backup"
+        if not os.path.exists(backup):
+            fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+            with os.fdopen(fd, "wb") as f:
+                f.write(raw)
+                f.flush()
+                os.fsync(f.fileno())
+    fd, tmp = tempfile.mkstemp(prefix=".config.toml.", suffix=".tmp", dir=d)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(new.encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, real)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    dfd = os.open(d, os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+except OSError as e:
+    die(f"could not write config.toml ({e}).")
 print(f"registered axonflow MCP server at {server_url} with http_headers + env_http_headers (client={client_header})")
 PY
+PATCH_RC=$?
+if [ "$PATCH_RC" -ne 0 ]; then
+  echo "ERROR: the AxonFlow MCP server was NOT registered (exit $PATCH_RC)." >&2
+  exit "$PATCH_RC"
+fi
 
 if [ -n "${AXONFLOW_AUTH:-}" ] && [ -z "${AXONFLOW_MCP_AUTHORIZATION:-}" ]; then
   echo ""

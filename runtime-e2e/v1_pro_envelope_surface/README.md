@@ -75,7 +75,7 @@ for the follow-up note.
    `axonflow_handle_envelope_response` against the captured wire body +
    headers. Assert the helper:
    - returns 0 (envelope detected),
-   - prints the wording and the `[AxonFlow] Upgrade: <buy_url> (Hosted Starter)` line on stderr, and nothing that sells a Pro plan or a licence token,
+   - prints its own limit line and the `[AxonFlow] Upgrade: <buy_url> (Hosted Starter)` line on stderr, never the server's wording, and nothing that sells a Pro plan or a licence token,
    - emits NO bytes on stdout (stdout is the hook protocol),
    - stamps `${XDG_CACHE_HOME}/axonflow/throttle-until` with a future-epoch
      deadline.
