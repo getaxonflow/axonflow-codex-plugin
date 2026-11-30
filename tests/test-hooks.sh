@@ -45,6 +45,17 @@ assert_contains() {
     fi
 }
 
+assert_not_contains() {
+    local desc="$1" haystack="$2" needle="$3"
+    if ! echo "$haystack" | grep -q "$needle"; then
+        echo "  PASS: $desc"
+        ((PASS++)) || true
+    else
+        echo "  FAIL: $desc (did not expect '$needle' in output)"
+        ((FAIL++)) || true
+    fi
+}
+
 assert_empty() {
     local desc="$1" actual="$2"
     if [ -z "$actual" ]; then
@@ -535,7 +546,8 @@ for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED HTTP_429_ENVELOPE; do
     assert_contains "Block reason on stderr ($trig)" "$(cat "$TMP_CAP/stderr")" "AxonFlow governance blocked"
     if [ "$trig" != "RESULT_NO_ALLOWED" ]; then
         assert_contains "Names the Free-tier limit ($trig)" "$(cat "$TMP_CAP/stderr")" "reached its Free-tier limit"
-        assert_contains "Upgrade prompt still prints ($trig)" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
+        assert_contains "Limit notice still prints ($trig)" "$(cat "$TMP_CAP/stderr")" "Free-tier limit reached on AxonFlow"
+        assert_not_contains "An older server's upsell wording is not repeated ($trig)" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
         assert_file_exists "throttle-until stamped ($trig)" "$TMP_CAP/axonflow/throttle-until"
     fi
     rm -rf "$TMP_CAP"
@@ -665,7 +677,8 @@ for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED; do
     assert_contains "Governance alert ($trig)" "$OUTPUT" "GOVERNANCE ALERT"
     assert_contains "Says the output could not be checked ($trig)" "$OUTPUT" "could not check this tool output"
     if [ "$trig" = "LIMIT_ENVELOPE_RESULT" ]; then
-        assert_contains "Upgrade prompt still prints" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
+        assert_contains "Limit notice still prints" "$(cat "$TMP_CAP/stderr")" "Free-tier limit reached on AxonFlow"
+        assert_not_contains "An older server's upsell wording is not repeated" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
     fi
     rm -rf "$TMP_CAP"
 done

@@ -2,8 +2,9 @@
 
 Verifies that Codex's MCP-session HTTP traffic to the AxonFlow agent
 carries `X-Axonflow-Client: codex-plugin/<version>` (always) and
-`X-License-Token: ${AXONFLOW_LICENSE_TOKEN}` / `Authorization: ${AXONFLOW_MCP_AUTHORIZATION}`
-(env-resolved at MCP-session time, not at install time).
+`Authorization: ${AXONFLOW_MCP_AUTHORIZATION}` (env-resolved at MCP-session
+time, not at install time), and never the retired `X-License-Token`, even
+with `AXONFLOW_LICENSE_TOKEN` still exported.
 
 ## What this asserts
 
@@ -13,10 +14,8 @@ carries `X-Axonflow-Client: codex-plugin/<version>` (always) and
 The plugin's `scripts/install-mcp-with-headers.sh` runs `codex mcp add`
 followed by a TOML patch to add both header tables.
 
-Without this, Pro-tier customers using Codex's MCP path get Free-tier
-enforcement (the per-call hooks still cover actual policy enforcement,
-but the agent's tool-discovery response uses the Free-tier tool list,
-so Pro-only tools never appear in the MCP-session tool inventory).
+Without this, Codex's MCP session reaches the agent without the plugin's
+client identity or credentials.
 
 ## Prereqs
 
@@ -30,8 +29,6 @@ so Pro-only tools never appear in the MCP-session tool inventory).
 
 ```bash
 export AXONFLOW_ENDPOINT=http://localhost:8181  # logging proxy
-# Optional: set Pro-tier token to also exercise X-License-Token path
-# export AXONFLOW_E2E_PLUGIN_TOKEN=AXON-...
 ./test.sh
 ```
 
@@ -39,7 +36,7 @@ export AXONFLOW_ENDPOINT=http://localhost:8181  # logging proxy
 
 ```
 PASS: <N> proxy hit(s) with X-Axonflow-Client=codex-plugin/* — codex injects the static header
-PASS: <M> proxy hit(s) with X-License-Token — env_http_headers resolves correctly  (only if AXONFLOW_E2E_PLUGIN_TOKEN was set)
+PASS: no proxy hit carried X-License-Token with AXONFLOW_LICENSE_TOKEN exported
 ```
 
 ## Why this can't run mocked

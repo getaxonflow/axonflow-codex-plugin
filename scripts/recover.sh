@@ -10,11 +10,11 @@
 #               agent returns { tenant_id, secret, secret_prefix,
 #               expires_at, endpoint, email, note }. We persist the new
 #               credentials atomically into ~/.codex/axonflow.toml.
-#   apply-token – persist a paid Pro-tier AXON- license token (separate
-#                 from credential recovery; documented here because users
-#                 paste it through the same surface).
-#   status    – render current local config + Pro-tier status (used by
-#               the pro-tier-status skill and the runtime tests).
+#   status    – render current local config (used by the tier-status
+#               skill and the runtime tests).
+#   apply-token – retired. It installed a licence token for a paid plugin
+#                 tier that no longer exists; it now explains that and
+#                 writes nothing.
 #
 # Codex doesn't have a first-class "slash command" plugin surface yet, so
 # the surface this script gets is: invoked from a skill (Codex calls
@@ -27,7 +27,6 @@
 # Non-interactive mode for automation / runtime-e2e tests:
 #   AXONFLOW_RECOVER_EMAIL=<addr>         skip the prompt for `request`
 #   AXONFLOW_RECOVER_TOKEN=<hex>          skip the prompt for `verify`
-#   AXONFLOW_LICENSE_TOKEN=<AXON-...>     skip the prompt for `apply-token`
 #
 # Endpoint resolution mirrors pre-tool-check.sh (ADR-048):
 #   AXONFLOW_ENDPOINT set → that. else AXONFLOW_AUTH set → localhost. else
@@ -38,8 +37,8 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-# shellcheck source=./lib/license-token.sh
-. "${SCRIPT_DIR}/lib/license-token.sh"
+# shellcheck source=./lib/codex-config.sh
+. "${SCRIPT_DIR}/lib/codex-config.sh"
 
 # Endpoint resolution mirrors pre-tool-check.sh (ADR-048):
 #   - AXONFLOW_ENDPOINT explicitly set → use it (self-hosted or remote).
@@ -69,10 +68,7 @@ Subcommands:
                  Set AXONFLOW_RECOVER_EMAIL=<addr> to skip the prompt.
   verify         Paste the hex token from the magic link to recover
                  credentials. Set AXONFLOW_RECOVER_TOKEN=<hex> to skip.
-  apply-token    Persist a paid Pro-tier license token (AXON-...) into
-                 ~/.codex/axonflow.toml. Set AXONFLOW_LICENSE_TOKEN=<tok>
-                 to skip the prompt.
-  status         Print current AxonFlow local config + Pro-tier status.
+  status         Print current AxonFlow local config.
 
 Endpoint:        $AXONFLOW_ENDPOINT (default: https://try.getaxonflow.com)
 Config file:     ~/.codex/axonflow.toml
@@ -229,78 +225,16 @@ ${note:-}
 EOF
 }
 
+# The paid plugin tier this installed a token for is retired. Hosted
+# Starter, the paid Hosted plan, is bought in the AxonFlow customer portal
+# and applies to the linked account, so there is nothing to install here.
 cmd_apply_token() {
-  local token="${AXONFLOW_LICENSE_TOKEN:-}"
-  if [ -z "$token" ]; then
-    if [ ! -t 0 ]; then
-      err "no AXONFLOW_LICENSE_TOKEN and stdin is not a TTY — cannot prompt."
-      exit 2
-    fi
-    printf 'Paste your AxonFlow Pro-tier license token (starts with AXON-): ' >&2
-    IFS= read -r token
-  fi
-  if [ -z "$token" ]; then
-    err "license token is required."
-    exit 2
-  fi
-  case "$token" in
-    AXON-*) : ;;
-    *)
-      err "token does not look like an AxonFlow license token (expected AXON- prefix)."
-      exit 2
-      ;;
-  esac
-  if ! axonflow_persist_license_token "$token"; then
-    err "could not write license token to ${AXONFLOW_CODEX_CONFIG:-$HOME/.codex/axonflow.toml}"
-    exit 1
-  fi
-  printf 'Pro-tier license token persisted. Restart Codex to pick it up.\n' >&2
-}
-
-# extract_jwt_exp <token>  →  prints unix-epoch integer to stdout, exits 0
-# on success, non-zero on any parse failure. Pure stdout/stderr; never
-# raises. The caller decides how to render a parse failure.
-#
-# AxonFlow license tokens are formatted `AXON-<JWT>` where <JWT> is a
-# standard `header.payload.signature` triple. We base64url-decode the
-# middle segment, then look for `"exp":<digits>`. Signature is NEVER
-# validated here — display only.
-extract_jwt_exp() {
-  local tok="$1"
-  [ -n "$tok" ] || return 1
-  local jwt="${tok#AXON-}"
-  local payload
-  payload=$(printf '%s' "$jwt" | cut -d. -f2)
-  [ -n "$payload" ] || return 1
-  payload=$(printf '%s' "$payload" | tr '_-' '/+')
-  local pad=$(( 4 - ${#payload} % 4 ))
-  if [ "$pad" -ne 4 ]; then
-    payload="${payload}$(printf '=%.0s' $(seq 1 "$pad"))"
-  fi
-  local decoded
-  decoded=$(printf '%s' "$payload" | base64 -d 2>/dev/null) \
-    || decoded=$(printf '%s' "$payload" | base64 -D 2>/dev/null) \
-    || return 1
-  [ -n "$decoded" ] || return 1
-  local exp
-  exp=$(printf '%s' "$decoded" | grep -oE '"exp"[[:space:]]*:[[:space:]]*[0-9]+' | head -1 | grep -oE '[0-9]+$')
-  [ -n "$exp" ] || return 1
-  printf '%s' "$exp"
-}
-
-# format_unix_to_date <unix-epoch>  →  prints YYYY-MM-DD (UTC) to stdout.
-format_unix_to_date() {
-  local epoch="$1"
-  [ -n "$epoch" ] || return 1
-  local out
-  out=$(date -u -d "@${epoch}" +%Y-%m-%d 2>/dev/null) \
-    || out=$(date -u -r "${epoch}" +%Y-%m-%d 2>/dev/null) \
-    || return 1
-  printf '%s' "$out"
+  err "apply-token is retired: AxonFlow no longer issues licence tokens for the plugin, and the plugin does not send one."
+  err "Hosted Starter is bought in the AxonFlow customer portal and applies to your linked Hosted account. Plans: ${AXONFLOW_UPGRADE_URL:-https://getaxonflow.com/pricing/}"
+  exit 2
 }
 
 cmd_status() {
-  axonflow_resolve_license_token
   local file="${AXONFLOW_CODEX_CONFIG:-$HOME/.codex/axonflow.toml}"
   local cfg_present="no"
   [ -f "$file" ] && cfg_present="yes"
@@ -320,90 +254,42 @@ cmd_status() {
 
   local upgrade_url="${AXONFLOW_UPGRADE_URL:-https://getaxonflow.com/pricing/}"
 
-  # Tier-line resolution. Three shapes (V1 SaaS Plugin Pro tier-line
-  # surface parity across the AxonFlow plugin set):
-  #   - "Pro tier active (expires YYYY-MM-DD, N days remaining)"   exp future
-  #   - "Pro tier active (expires UNKNOWN — could not parse token)" parse fail
-  #   - "Free tier (Pro expired YYYY-MM-DD — visit <url> to renew)" exp past
-  #   - "Free tier (no AXON- license token configured)"            no token
-  #
-  # The leading "Pro tier active" / "Free tier" preserves the existing
-  # contract (runtime-e2e/v1-paid-tier/test.sh greps for "Pro tier active"
-  # and "Free tier") so we extend without breaking the older assertions.
-  local tier token_display
-  local pro_expired_flag=0
-  if [ -n "${AXONFLOW_LICENSE_TOKEN_RESOLVED:-}" ]; then
-    # Never print the full token to a terminal — it's a bearer credential and
-    # `recover.sh status` may be screen-shared, copy-pasted into a support
-    # ticket, or logged. Show a fixed prefix + last 4 chars only, padding
-    # short tokens defensively so we never leak the middle.
-    local tail4="****"
-    if [ "${#AXONFLOW_LICENSE_TOKEN_RESOLVED}" -ge 4 ]; then
-      tail4="${AXONFLOW_LICENSE_TOKEN_RESOLVED: -4}"
-    fi
-    token_display="set (AXON-...${tail4})"
-
-    local exp_epoch
-    exp_epoch=$(extract_jwt_exp "$AXONFLOW_LICENSE_TOKEN_RESOLVED" 2>/dev/null || true)
-    if [ -n "$exp_epoch" ]; then
-      local exp_date
-      exp_date=$(format_unix_to_date "$exp_epoch" 2>/dev/null || true)
-      if [ -n "$exp_date" ]; then
-        local now_epoch
-        now_epoch=$(date -u +%s)
-        if [ "$exp_epoch" -gt "$now_epoch" ]; then
-          local secs_left=$(( exp_epoch - now_epoch ))
-          local days_left=$(( (secs_left + 86399) / 86400 ))
-          tier="Pro tier active (expires ${exp_date}, ${days_left} days remaining)"
-        else
-          tier="Free tier (Pro expired ${exp_date} — visit ${upgrade_url} to renew)"
-          pro_expired_flag=1
-        fi
-      else
-        tier="Pro tier active (expires UNKNOWN — could not parse token)"
-      fi
-    else
-      tier="Pro tier active (expires UNKNOWN — could not parse token)"
-    fi
-  else
-    tier="Free tier (no AXON- license token configured)"
-    token_display="unset"
-  fi
-
+  # The plan (Free or Hosted Starter) belongs to the linked Hosted account
+  # and is resolved by the platform; nothing on this machine decides it, so
+  # the local status does not guess. axonflow_get_tenant_id returns the
+  # server's answer.
   cat <<EOF
 AxonFlow Codex plugin — status
 
   endpoint           ${AXONFLOW_ENDPOINT:-${ENDPOINT_DEFAULT}}
   client_id          $client_id  (formerly tenant_id)
   config file        $file (present=$cfg_present)
-  license token      $token_display
-  tier               $tier
-  upgrade            $upgrade_url
+  plan               set by your Hosted account (Free or Hosted Starter); ask the axonflow_get_tenant_id tool for the server's answer
+  plans              $upgrade_url
 
 EOF
 
-  if [ "$pro_expired_flag" -eq 1 ]; then
+  # A licence token from the retired plugin tier grants nothing and is never
+  # sent. Say so once here, without printing any part of it.
+  local legacy_token=""
+  if [ -n "${AXONFLOW_LICENSE_TOKEN:-}" ]; then
+    legacy_token="AXONFLOW_LICENSE_TOKEN is set"
+  elif [ -n "$(_axonflow_toml_get_string "license_token" 2>/dev/null || true)" ]; then
+    legacy_token="$file has a license_token line"
+  fi
+  if [ -n "$legacy_token" ]; then
     cat <<EOF
-Your Pro license token is on disk but its 'exp' has passed; the plugin will
-not forward an expired token. After buying a renewal, replace the token via:
-  AXONFLOW_LICENSE_TOKEN=AXON-... codex …
-or persist with:
-  scripts/recover.sh apply-token
+Note: $legacy_token. Licence tokens are retired and this plugin no longer
+sends one; you can remove it. Re-run scripts/install-mcp-with-headers.sh once
+so ~/.codex/config.toml stops mapping it too.
 
 EOF
   fi
 
   cat <<EOF
-To upgrade to Pro (\$9.99 one-time), copy your client_id above, then visit
-$upgrade_url, paste the client_id into the Stripe checkout custom field
-(currently labeled "Your AxonFlow tenant ID" on the Stripe form),
-and complete checkout. The license token arrives by email; set it via:
-  AXONFLOW_LICENSE_TOKEN=AXON-... codex …
-or persist with:
-  scripts/recover.sh apply-token
-
-License token resolution order: AXONFLOW_LICENSE_TOKEN env var, then
-license_token = "..." in $file.
+Hosted Starter is the paid Hosted plan. Buy or manage it in the AxonFlow
+customer portal; it applies to the linked account, so there is nothing to
+install in the plugin. Compare plans at $upgrade_url.
 
 Recover lost credentials with:
   scripts/recover.sh request   # email magic link

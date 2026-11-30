@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# V1 Plugin Pro envelope-surface runtime proof for the OpenAI Codex plugin.
+# Hosted limit envelope-surface runtime proof for the OpenAI Codex plugin.
 #
 # Drives the plugin's REAL upgrade-prompt helper (`scripts/upgrade-prompt.sh`)
 # against a REAL 429 envelope captured live from the REAL hosted agent at
@@ -8,7 +8,7 @@
 # the bytes the agent emitted to the wire seconds earlier.
 #
 # Why drive the helper directly (instead of running the full hook end-to-end):
-#   The agent emits the V1 Plugin Pro 429 envelope on
+#   The agent emits the Hosted limit 429 envelope on
 #   `/api/v1/audit/tool-call` (and other apiAuthMiddleware-routed paths).
 #   The plugin's hooks call `/api/v1/mcp-server` which authenticates via
 #   `authenticateMCPServerRequest` and currently does NOT route through
@@ -36,8 +36,10 @@ PLUGIN_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 HELPER="${PLUGIN_DIR}/scripts/upgrade-prompt.sh"
 
 AGENT_URL="${AGENT_URL:-https://try.getaxonflow.com}"
-EXPECTED_WORDING="Pro raises this to 2,000/day"
-EXPECTED_BUY_URL="https://buy.stripe.com/bJe28qbztcdVchjdkw8k800"
+# The agent's daily-quota wording and link since the Hosted Starter rename;
+# the retired direct payment link is no longer emitted.
+EXPECTED_WORDING="Hosted Starter replaces the daily limit"
+EXPECTED_BUY_URL="https://getaxonflow.com/pricing/"
 
 UTC_TS=$(date -u +%Y%m%dT%H%M%SZ)
 EVIDENCE="$SCRIPT_DIR/EVIDENCE/$UTC_TS"
@@ -196,7 +198,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # Step 3: one call to /api/v1/audit/tool-call — apiAuthMiddleware sees
-# daily_usage at the cap and emits the V1 Plugin Pro 429 envelope.
+# daily_usage at the cap and emits the Hosted limit 429 envelope.
 # ---------------------------------------------------------------------------
 echo "Step 3: capture wire envelope from /api/v1/audit/tool-call (expect 429 V1 envelope)"
 PAYLOAD='{"tool_name":"v1_envelope_e2e","caller_name":"runtime_e2e","tool_type":"runtime_e2e","input":{"probe":"daily_quota_envelope"},"success":true}'
@@ -258,15 +260,21 @@ if [ "$HELPER_RC" -ne 0 ]; then
   fail "axonflow_handle_envelope_response rc=$HELPER_RC (expected 0 — envelope detected)"
 fi
 
-if ! grep -qF "$EXPECTED_WORDING" "$HELPER_ERR"; then
-  fail "helper stderr missing locked wording '$EXPECTED_WORDING'"
+# The helper prints its own limit line and never repeats the server's
+# upsell wording.
+HELPER_LINE="Free-tier limit reached on AxonFlow"
+if ! grep -qF "$HELPER_LINE" "$HELPER_ERR" || grep -qF "$EXPECTED_WORDING" "$HELPER_ERR"; then
+  fail "helper stderr missing its limit line '$HELPER_LINE', or repeats the server wording"
   echo "--- helper_stderr.log ---"
   cat "$HELPER_ERR"
   echo "--- end ---"
 fi
 
-if ! grep -qF "$EXPECTED_BUY_URL" "$HELPER_ERR"; then
-  fail "helper stderr missing buy URL '$EXPECTED_BUY_URL'"
+if ! grep -qF "[AxonFlow] Upgrade: $EXPECTED_BUY_URL (Hosted Starter)" "$HELPER_ERR"; then
+  fail "helper stderr missing the Hosted Starter upgrade line for '$EXPECTED_BUY_URL'"
+fi
+if grep -qE 'Plugin Pro|Pro tier|AXON-|apply-token' "$HELPER_ERR"; then
+  fail "helper stderr still sells the retired Pro plan or a licence token"
 fi
 
 if [ -s "$HELPER_OUT" ]; then
@@ -316,7 +324,7 @@ HELPER_ERR2="$EVIDENCE/helper_stderr_run2.log"
   . "$HELPER"
   axonflow_handle_envelope_response "$TRIP_HTTP" "$ENVELOPE_BODY" "$ENVELOPE_HEADERS"
 ) >/dev/null 2>"$HELPER_ERR2"
-if grep -qF "$EXPECTED_WORDING" "$HELPER_ERR2"; then
+if grep -qF "$HELPER_LINE" "$HELPER_ERR2"; then
   fail "wording was re-emitted on second handler invocation — once-per-day stamp not honoured"
 fi
 
@@ -324,7 +332,7 @@ fi
 # Summary
 # ---------------------------------------------------------------------------
 {
-  echo "Codex plugin V1 Plugin Pro envelope-surface runtime proof — $UTC_TS"
+  echo "Codex plugin Hosted limit envelope-surface runtime proof — $UTC_TS"
   echo "AGENT_URL=$AGENT_URL"
   echo "TENANT=$TENANT"
   echo "Cap tripped at request: $(awk 'END{print $1}' "$TRIP_LOG")"
@@ -335,7 +343,7 @@ fi
 
 if $PASS; then
   echo
-  echo "PASS — Codex plugin surfaces the V1 Plugin Pro envelope and honours back-off"
+  echo "PASS — Codex plugin surfaces the Hosted limit envelope and honours back-off"
   exit 0
 else
   echo

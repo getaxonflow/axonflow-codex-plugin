@@ -1,8 +1,8 @@
-# Runtime E2E — codex CLI can invoke each V1 Plugin Pro MCP tool
+# Runtime E2E — codex CLI can invoke each Hosted plan MCP tool
 
 Drives the **real `codex` CLI** (Codex 0.118.x) against the **real
 hosted AxonFlow agent** at `https://try.getaxonflow.com` and asserts
-that the model can actually invoke each of the 5 V1 Plugin Pro MCP
+that the model can actually invoke each of the 5 Hosted plan MCP
 tools end-to-end. Per HARD RULE #0
 (`feedback_runtime_proof_is_definition_of_done.md`) — every byte that
 flows through the test came from the real CLI, real plugin install
@@ -17,7 +17,7 @@ For each tool in the V1 PRD §V1 differentiator table, the test:
    `axonflow` server — restored on `EXIT`).
 2. Patches the same TOML with `[mcp_servers.axonflow_v1_pro_e2e.http_headers]`
    for `X-Axonflow-Client` and `[mcp_servers.axonflow_v1_pro_e2e.env_http_headers]`
-   for `Authorization=AXONFLOW_MCP_AUTHORIZATION` + `X-License-Token=AXONFLOW_LICENSE_TOKEN`.
+   for `Authorization=AXONFLOW_MCP_AUTHORIZATION`.
    Per memory `feedback_cursor_codex_mcp_headers_field_empirical_truths.md`
    the env_http_headers field is undocumented in `codex mcp add --help`
    but verified by direct config-file edit + `codex mcp get`.
@@ -35,16 +35,16 @@ For each tool in the V1 PRD §V1 differentiator table, the test:
 
 | # | Tool                              | Free-tier expectation                                                                              |
 |---|-----------------------------------|----------------------------------------------------------------------------------------------------|
-| 1 | `axonflow_list_pro_features`      | `started` + `(completed)` markers present                                                          |
-| 2 | `axonflow_get_cost_estimate`      | Tool **not invoked** (no `started` marker) — Pro-only per ADR-049 §5, hidden from Free tools/list  |
+| 1 | `axonflow_list_hosted_starter_features` | `started` + `(completed)` markers present                                                          |
+| 2 | `axonflow_get_cost_estimate`      | Tool **not invoked** (no `started` marker) — Hosted Starter only per ADR-049 §5, hidden from Free tools/list  |
 | 3 | `axonflow_request_approval`       | `started` + `(completed)` markers present                                                          |
 | 4 | `axonflow_create_tenant_policy`   | `started` + `(completed)` markers present (uses benign `pattern` to dodge static policy gate)      |
 | 5 | `axonflow_get_tenant_id`          | `started` + `(completed)` markers present, **and** the response text contains the test tenant ID   |
 
 ## Why test 2 asserts not-invoked, not envelope shape
 
-`axonflow_get_cost_estimate` is the V1 Pro paywall tool. The agent only
-advertises it to Pro-tier sessions; a Free `tools/list` excludes it,
+`axonflow_get_cost_estimate` is a Hosted Starter tool. The agent only
+advertises it to paid-plan sessions; a Free `tools/list` excludes it,
 so the model literally cannot pick it. The locked V1 envelope shape
 (`limit_type=feature_pro_only` + buy URL) is already proven end-to-end
 against the wire by
@@ -68,18 +68,10 @@ unavailable:
   `dynamic_policies` rows before the run so the Free-tier 1/7d HITL
   window and 2-active-policy max don't trip spuriously.
 
-## License-token + codex-config isolation
+## codex-config isolation
 
-The plugin's headers helper auto-loads
-`~/.config/axonflow/license-token.json` on every MCP session and
-stamps its bytes into the `X-License-Token` header. If a previous
-Pro-tier session left a token on disk for tenant A and the current run
-targets tenant B, the agent's `PluginClaimMiddleware` rejects the
-cross-tenant binding and codex reports the MCP server as unavailable.
-The test moves any pre-existing token aside (`<file>.runtime-e2e-bak.<pid>`)
-and restores it via the `EXIT` trap.
+The `EXIT` trap:
 
-The same `EXIT` trap also:
 
 - backs up `~/.codex/config.toml` on entry and restores it on exit
   (so the user's existing `[mcp_servers.*]` table isn't disturbed);
@@ -110,6 +102,5 @@ Captured evidence lands under
 - `summary.txt` — top-line PASS/FAIL with tenant ID + MCP server name
 
 The evidence dir contains tenant_id values (public identifiers) but
-**never** the `secret` Basic-auth credential or any license token —
-both are scrubbed by the assertion paths and only ever flow on the
+**never** the `secret` Basic-auth credential — it is scrubbed by the assertion paths and only ever flow on the
 wire as `Authorization: Basic <base64>` headers.

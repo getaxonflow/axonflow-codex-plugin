@@ -60,13 +60,9 @@ fi
 
 AUTH="${AXONFLOW_AUTH:-}"
 
-# V1 paid Pro tier (PR #1850): if a license token is resolvable, attach it
-# to the MCP-session headers so the long-lived MCP connection lands in the
-# Pro-tier code path the same way the per-tool hooks do.
-# shellcheck source=./lib/license-token.sh
-. "${SCRIPT_DIR}/lib/license-token.sh"
-axonflow_resolve_license_token
-LICENSE_TOKEN="${AXONFLOW_LICENSE_TOKEN_RESOLVED:-}"
+# No X-License-Token: licence tokens are retired and the platform ignores
+# the header, so AXONFLOW_LICENSE_TOKEN and a license_token line in
+# ~/.codex/axonflow.toml are deliberately not read here (or anywhere else).
 
 # ADR-050 §4: every governed request to the agent carries X-Axonflow-Client
 # so the agent can derive request scope (plugin) and validate it against the
@@ -101,12 +97,8 @@ if [ -n "$USER_TOKEN" ]; then
   UT_FRAG="\"X-User-Token\": \"$USER_TOKEN\", "
 fi
 
-if [ -n "$AUTH" ] && [ -n "$LICENSE_TOKEN" ]; then
-  printf '{"Authorization": "Basic %s", "X-License-Token": "%s", %s"X-Axonflow-Client": "%s"}\n' "$AUTH" "$LICENSE_TOKEN" "$UT_FRAG" "$CLIENT_HEADER"
-elif [ -n "$AUTH" ]; then
+if [ -n "$AUTH" ]; then
   printf '{"Authorization": "Basic %s", %s"X-Axonflow-Client": "%s"}\n' "$AUTH" "$UT_FRAG" "$CLIENT_HEADER"
-elif [ -n "$LICENSE_TOKEN" ]; then
-  printf '{"X-License-Token": "%s", %s"X-Axonflow-Client": "%s"}\n' "$LICENSE_TOKEN" "$UT_FRAG" "$CLIENT_HEADER"
 else
   printf '{%s"X-Axonflow-Client": "%s"}\n' "$UT_FRAG" "$CLIENT_HEADER"
 fi

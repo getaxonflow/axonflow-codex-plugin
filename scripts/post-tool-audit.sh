@@ -46,7 +46,7 @@ fi
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/client-header.sh"
 
-# V1 Plugin Pro upgrade-prompt envelope handling (umbrella
+# Hosted upgrade-prompt envelope handling (umbrella
 # axonflow-enterprise#1958).
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/upgrade-prompt.sh"
@@ -87,17 +87,8 @@ if [ -n "${AXONFLOW_PEP_HANDSHAKE:-}" ]; then
   AUTH_HEADER+=(-H "X-Axonflow-PEP-Handshake: ${AXONFLOW_PEP_HANDSHAKE}")
 fi
 
-# V1 paid Pro tier (PR #1850): forward X-License-Token on the audit + scan
-# requests too — the agent's PluginClaimMiddleware applies to /api/v1/mcp-server
-# regardless of which MCP method is being invoked, so audit_tool_call and
-# check_output also need the header to land in the Pro-tier code path
-# (longer audit retention, larger payload caps, …).
-# shellcheck source=./lib/license-token.sh
-. "${SCRIPT_DIR}/lib/license-token.sh"
-axonflow_resolve_license_token
-if [ -n "${AXONFLOW_LICENSE_TOKEN_RESOLVED:-}" ]; then
-  AUTH_HEADER+=(-H "X-License-Token: ${AXONFLOW_LICENSE_TOKEN_RESOLVED}")
-fi
+# No X-License-Token on the audit + scan requests either: licence tokens are
+# retired (see pre-tool-check.sh).
 
 # Per-user authorization token (axonflow-enterprise#2944, epic #2919) —
 # mirror pre-tool-check.sh so the audit_tool_call POST AND the check_output
@@ -217,7 +208,7 @@ if [ -n "$OUTPUT_TEXT" ] && [ "$OUTPUT_TEXT" != "null" ]; then
         }
       }')" 2>/dev/null) || SCAN_HTTP=""
 
-  # V1 Plugin Pro: stamp throttle + show the upgrade prompt on envelope
+  # Hosted limits: stamp throttle + show the upgrade prompt on envelope
   # responses, and tell the model the output could not be checked.
   if axonflow_handle_envelope_response "$SCAN_HTTP" "$SCAN_BODY" "$SCAN_HEADERS"; then
     axonflow_post_alert "$AXONFLOW_LIMIT_POST_ALERT"

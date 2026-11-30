@@ -212,37 +212,41 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-# Test 4: license_token preservation — apply-token, then re-verify, ensure
-# the license_token line survives the credential rewrite.
+# Test 4: a license_token line left by a retired plugin tier is NOT carried
+# through the credential rewrite. It grants nothing, and the plugin never
+# sends it.
 # -----------------------------------------------------------------------------
 echo ""
-echo "Test 4: re-verifying credentials preserves an existing license_token"
-AXONFLOW_CODEX_CONFIG="$TMP_HOME/.codex/axonflow.toml" \
-  AXONFLOW_LICENSE_TOKEN="AXON-existing-paid-token" \
-  bash "$RECOVER" apply-token >/dev/null 2>&1
+echo "Test 4: re-verifying credentials drops a retired license_token line"
+printf 'license_token = "AXON-retired-paid-token"\n' >> "$TMP_HOME/.codex/axonflow.toml"
 TOKEN2="ffffffff1111222233334444555566667777888899990000aaaabbbbccccdddd"
 AXONFLOW_ENDPOINT="$FAKE_AGENT" \
   AXONFLOW_RECOVER_TOKEN="$TOKEN2" \
   AXONFLOW_CODEX_CONFIG="$TMP_HOME/.codex/axonflow.toml" \
   bash "$RECOVER" verify >/dev/null 2>&1
-if grep -q '^license_token = "AXON-existing-paid-token"' "$TMP_HOME/.codex/axonflow.toml" 2>/dev/null; then
-  PASS "existing license_token preserved through credential re-recovery"
+if grep -q '^tenant_id = "tenant-abc-recovered-ffffffff"' "$TMP_HOME/.codex/axonflow.toml" 2>/dev/null \
+   && ! grep -q 'license_token' "$TMP_HOME/.codex/axonflow.toml" 2>/dev/null; then
+  PASS "re-recovery wrote the new credentials and dropped the retired license_token line"
 else
-  FAIL "license_token was lost across credential re-recovery. File:"
+  FAIL "re-recovery kept license_token or lost the new credentials. File:"
   cat "$TMP_HOME/.codex/axonflow.toml" 2>/dev/null | sed 's/^/      /'
 fi
 
 # -----------------------------------------------------------------------------
-# Test 5: status surface picks up the persisted license token.
+# Test 5: apply-token is retired: it explains that, exits non-zero, and
+# writes nothing.
 # -----------------------------------------------------------------------------
 echo ""
-echo "Test 5: status surface reports Pro tier active after apply-token"
-STATUS_OUT=$(AXONFLOW_CODEX_CONFIG="$TMP_HOME/.codex/axonflow.toml" \
-             bash "$RECOVER" status 2>&1)
-if echo "$STATUS_OUT" | grep -q "Pro tier active"; then
-  PASS "status reports Pro tier active from persisted TOML"
+echo "Test 5: apply-token is retired and writes nothing"
+SAVED=$(cat "$TMP_HOME/.codex/axonflow.toml")
+OUT=$(AXONFLOW_CODEX_CONFIG="$TMP_HOME/.codex/axonflow.toml" \
+      AXONFLOW_LICENSE_TOKEN="AXON-retired-paid-token" \
+      bash "$RECOVER" apply-token 2>&1) && rc=0 || rc=$?
+if [ "$rc" != "0" ] && echo "$OUT" | grep -q "apply-token is retired" \
+   && [ "$(cat "$TMP_HOME/.codex/axonflow.toml")" = "$SAVED" ]; then
+  PASS "apply-token refused with the retirement notice and left the config untouched"
 else
-  FAIL "status did not report Pro tier from persisted TOML. Output: $STATUS_OUT"
+  FAIL "apply-token rc=$rc, output: $OUT"
 fi
 
 # -----------------------------------------------------------------------------

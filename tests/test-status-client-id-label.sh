@@ -110,27 +110,44 @@ else
   FAIL=$((FAIL + 1))
 fi
 
-# Assertion 5: upgrade hint references the new label and bridges to the
-# Stripe form's still-legacy label.
-if printf '%s\n' "$OUT" | grep -qF "copy your client_id"; then
-  echo "PASS: upgrade hint uses 'client_id' terminology"
+# Assertion 5: the upgrade hint names Hosted Starter, bought in the
+# customer portal, and sells no retired Pro plan, price or licence token.
+if printf '%s\n' "$OUT" | grep -qF "Hosted Starter is the paid Hosted plan" \
+   && ! printf '%s\n' "$OUT" | grep -qE 'Pro tier|Plugin Pro|\$[0-9]|apply-token|AXON-'; then
+  echo "PASS: upgrade hint names Hosted Starter and no licence-token purchase"
   PASS=$((PASS + 1))
 else
-  echo "FAIL: upgrade hint missing 'copy your client_id' phrasing"
-  FAIL=$((FAIL + 1))
-fi
-
-# Assertion 6: tier-line contract continues to hold (runtime-e2e
-# v1-paid-tier/test.sh greps for "Free tier" and "Pro tier active" —
-# we must NOT have broken that adjacent contract in the rename).
-if printf '%s\n' "$OUT" | grep -qE 'tier\s+Free tier|tier\s+Pro tier active'; then
-  echo "PASS: tier-line contract preserved (Free tier / Pro tier active text intact)"
-  PASS=$((PASS + 1))
-else
-  echo "FAIL: tier-line contract broken (runtime-e2e v1-paid-tier test will fail)"
+  echo "FAIL: upgrade hint does not name Hosted Starter, or still sells a Pro plan / licence token"
   printf '%s\n' "$OUT"
   FAIL=$((FAIL + 1))
 fi
+
+# Assertion 6: the plan line defers to the server instead of guessing a
+# tier from local state.
+if printf '%s\n' "$OUT" | grep -qE '^\s*plan\s+set by your Hosted account'; then
+  echo "PASS: plan line defers to the Hosted account"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: plan line missing"
+  printf '%s\n' "$OUT"
+  FAIL=$((FAIL + 1))
+fi
+
+# Assertion 7: a retired licence token left in axonflow.toml gets a notice
+# that it is ignored, and no part of its value is printed.
+mkdir -p "$TMP_HOME/.codex"
+printf 'license_token = "AXON-legacy-token-value-TAIL"\n' > "$TMP_HOME/.codex/axonflow.toml"
+OUT_LEGACY=$(run_status)
+if printf '%s\n' "$OUT_LEGACY" | grep -qF "Licence tokens are retired" \
+   && ! printf '%s\n' "$OUT_LEGACY" | grep -qE 'TAIL|AXON-legacy'; then
+  echo "PASS: a leftover license_token is reported as retired without printing it"
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: leftover license_token notice missing, or the token value was printed"
+  printf '%s\n' "$OUT_LEGACY"
+  FAIL=$((FAIL + 1))
+fi
+rm -f "$TMP_HOME/.codex/axonflow.toml"
 
 echo
 echo "Summary: PASS=$PASS FAIL=$FAIL"
