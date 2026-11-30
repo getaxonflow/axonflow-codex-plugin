@@ -17,7 +17,11 @@
 #      CRLF line endings, refuses (exit non-zero, file untouched) a BOM, a
 #      read-only file, invalid UTF-8 and a missing python3, needs no codex
 #      CLI, writes atomically through a symlink with a one-time backup, and
-#      escapes the endpoint (legs 9-19).
+#      escapes the endpoint (legs 9-19),
+#   8. refuses an existing stdio entry of the same name and a multi-line
+#      string it cannot edit safely, removes a static X-License-Token, and
+#      runs on python3 3.8-3.10 (no tomllib) with byte-identical results
+#      (legs 20-24).
 #
 # Codex resolves env_http_headers itself at MCP-session time and OMITS a
 # header whose env var is unset — so this mapping is byte-identical for
@@ -608,6 +612,135 @@ GOT_URL="$(python3 -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"
 [ "$GOT_URL" = "${ESC_EP}/api/v1/mcp-server" ] \
   && pass "endpoint with a quote and a backslash is escaped (url reads back exactly)" \
   || fail "endpoint escaping: got '$GOT_URL'"
+
+# 20) An existing stdio server under the same name (`command = ...`) is not
+#     ours to turn into an HTTP one: adding `url` makes codex refuse the
+#     whole config. The installer refuses, changes nothing, and says why.
+cat > "$WORK/fixture-stdio.toml" <<'TOML'
+model = "o3"
+
+[mcp_servers.axonflow]
+command = "npx"
+args = ["-y", "some-axonflow-bridge"]
+TOML
+prep_stdio() { cp "$WORK/fixture-stdio.toml" "$1"; }
+refuse_leg "existing stdio [mcp_servers.axonflow] entry" prep_stdio
+if grep -qi 'stdio' "$WORK/refuse.out"; then
+  pass "existing stdio entry: the refusal names the stdio entry"
+else
+  fail "existing stdio entry: the refusal does not explain itself: $(tr '\n' ' ' < "$WORK/refuse.out" | head -c 300)"
+fi
+if [ -n "$REAL_CODEX" ]; then
+  rm -rf "$WORK/stdio-home"; mkdir -p "$WORK/stdio-home/.codex"
+  cp "$WORK/fixture-stdio.toml" "$WORK/stdio-home/.codex/config.toml"
+  env -u CODEX_HOME PATH="$WORK/bin:$PATH" HOME="$WORK/stdio-home" AXONFLOW_ENDPOINT="http://agent.test:8080" \
+    bash "$ROOT/scripts/install-mcp-with-headers.sh" >/dev/null 2>&1
+  if CODEX_HOME="$WORK/stdio-home/.codex" "$REAL_CODEX" mcp list >"$WORK/codex-list.out" 2>&1; then
+    pass "existing stdio entry: the real codex CLI still loads the config afterwards"
+  else
+    fail "existing stdio entry: codex mcp list now fails: $(head -3 "$WORK/codex-list.out")"
+  fi
+fi
+
+# 21) A multi-line string inside the axonflow tables whose body has a line
+#     that looks like a key the installer owns. The line editor cannot tell
+#     it from a real key, so the installer must refuse rather than edit the
+#     string's text.
+cat > "$WORK/fixture-mlstring.toml" <<'TOML'
+[mcp_servers.axonflow]
+url = "http://old.example/api/v1/mcp-server"
+note = """
+url = "this line is part of the note"
+"""
+
+[mcp_servers.axonflow.env_http_headers]
+"X-Team" = "MY_TEAM_HEADER"
+TOML
+prep_mlstring() { cp "$WORK/fixture-mlstring.toml" "$1"; }
+refuse_leg "multi-line string with an owned-key-looking line" prep_mlstring
+
+# 22) X-License-Token written into the STATIC http_headers table is removed
+#     too, not refused forever.
+cat > "$WORK/fixture-static-lic.toml" <<'TOML'
+[mcp_servers.axonflow]
+url = "http://old.example/api/v1/mcp-server"
+
+[mcp_servers.axonflow.http_headers]
+"X-Axonflow-Client" = "codex-plugin/1.10.0"
+"X-License-Token" = "AXON-static-value"
+
+[mcp_servers.axonflow.env_http_headers]
+"X-Team" = "MY_TEAM_HEADER"
+TOML
+rm -rf "$WORK/static-home"; mkdir -p "$WORK/static-home/.codex"
+cp "$WORK/fixture-static-lic.toml" "$WORK/static-home/.codex/config.toml"
+env -u CODEX_HOME PATH="$WORK/bin:$PATH" HOME="$WORK/static-home" AXONFLOW_ENDPOINT="http://agent.test:8080" \
+  bash "$ROOT/scripts/install-mcp-with-headers.sh" >"$WORK/static.out" 2>&1
+STATIC_RC=$?
+if [ "$STATIC_RC" = "0" ] && ! grep -qi 'x-license-token' "$WORK/static-home/.codex/config.toml"; then
+  pass "a static http_headers X-License-Token is removed"
+else
+  fail "static http_headers X-License-Token: exit $STATIC_RC, $(tr '\n' ' ' < "$WORK/static.out" | head -c 200)"
+fi
+
+# 23) The whole server as an inline table that has no header tables yet:
+#     the first run adds them, a second run changes nothing.
+cat > "$WORK/fixture-server-inline-bare.toml" <<'TOML'
+[mcp_servers]
+axonflow = { url = "http://old.example/api/v1/mcp-server", env_http_headers = { "X-Team" = "MY_TEAM_HEADER" } }
+TOML
+form_leg "inline server without header tables" "$WORK/fixture-server-inline-bare.toml"
+
+# 24) python3 3.8-3.10 (stock macOS ships 3.9) has no tomllib: the installer
+#     falls back to its vendored TOML parser and must produce byte-identical
+#     results to a 3.11+ run on every fixture above.
+OLD_PY=""
+for cand in /usr/bin/python3 python3.9 python3.10 python3.8; do
+  p="$(command -v "$cand" 2>/dev/null)" || continue
+  if "$p" -c 'import sys; sys.exit(0 if (3, 8) <= sys.version_info < (3, 11) else 1)' 2>/dev/null; then
+    OLD_PY="$p"; break
+  fi
+done
+if [ -z "$OLD_PY" ]; then
+  echo "  NOTE: no python3 3.8-3.10 found; the no-tomllib legs are skipped"
+else
+  mkdir -p "$WORK/oldpy"
+  ln -sf "$OLD_PY" "$WORK/oldpy/python3"
+  OLD_VER="$("$OLD_PY" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')"
+  for fx in fixture-old fixture-none fixture-inline fixture-dotted fixture-server-inline fixture-server-inline-bare fixture-crlf fixture-static-lic; do
+    for which in new old; do
+      rm -rf "$WORK/py-$which"; mkdir -p "$WORK/py-$which/.codex"
+      cp "$WORK/$fx.toml" "$WORK/py-$which/.codex/config.toml"
+      if [ "$which" = old ]; then P="$WORK/oldpy:$WORK/bin:$PATH"; else P="$WORK/bin:$PATH"; fi
+      env -u CODEX_HOME PATH="$P" HOME="$WORK/py-$which" AXONFLOW_ENDPOINT="http://agent.test:8080" \
+        bash "$ROOT/scripts/install-mcp-with-headers.sh" >"$WORK/py-$which.out" 2>&1
+      echo $? > "$WORK/py-$which.rc"
+    done
+    if [ "$(cat "$WORK/py-old.rc")" = "0" ] && [ "$(cat "$WORK/py-new.rc")" = "0" ] \
+       && cmp -s "$WORK/py-old/.codex/config.toml" "$WORK/py-new/.codex/config.toml"; then
+      pass "python $OLD_VER (no tomllib): $fx installs, byte-identical to a tomllib run"
+    else
+      fail "python $OLD_VER (no tomllib): $fx rc=$(cat "$WORK/py-old.rc")/$(cat "$WORK/py-new.rc"), $(tr '\n' ' ' < "$WORK/py-old.out" | head -c 200)"
+    fi
+  done
+  for fx in fixture-stdio fixture-mlstring; do
+    rm -rf "$WORK/py-old"; mkdir -p "$WORK/py-old/.codex"
+    cp "$WORK/$fx.toml" "$WORK/py-old/.codex/config.toml"
+    env -u CODEX_HOME PATH="$WORK/oldpy:$WORK/bin:$PATH" HOME="$WORK/py-old" AXONFLOW_ENDPOINT="http://agent.test:8080" \
+      bash "$ROOT/scripts/install-mcp-with-headers.sh" >/dev/null 2>&1
+    PRC=$?
+    if [ "$PRC" != "0" ] && cmp -s "$WORK/py-old/.codex/config.toml" "$WORK/$fx.toml"; then
+      pass "python $OLD_VER (no tomllib): $fx is refused and left untouched"
+    else
+      fail "python $OLD_VER (no tomllib): $fx rc=$PRC or file changed"
+    fi
+  done
+  if ! find "$ROOT/scripts" -name __pycache__ | grep -q .; then
+    pass "python $OLD_VER: the vendored parser leaves no __pycache__ in the plugin"
+  else
+    fail "python $OLD_VER: __pycache__ written under scripts/"
+  fi
+fi
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

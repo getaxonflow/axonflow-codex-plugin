@@ -48,10 +48,13 @@
 
 set -uo pipefail
 
-# The installer edits config.toml itself; it needs python3 (3.11+, for
-# tomllib), not the codex CLI.
-if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import tomllib' >/dev/null 2>&1; then
-  echo "ERROR: python3 3.11 or later is required to edit ~/.codex/config.toml safely; nothing was changed." >&2
+# The installer edits config.toml itself; it needs python3 3.8 or later, not
+# the codex CLI. 3.11+ parses TOML with the standard library's tomllib;
+# older versions (stock macOS ships 3.9) use the vendored copy of tomli in
+# scripts/lib/vendor, which is the same parser.
+if ! command -v python3 >/dev/null 2>&1 \
+   || ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; then
+  echo "ERROR: python3 3.8 or later is required to edit ~/.codex/config.toml safely; nothing was changed." >&2
   exit 1
 fi
 
@@ -101,10 +104,17 @@ CLIENT_HEADER="codex-plugin/${PLUGIN_VERSION}"
 # previous content beside it (config.toml.axonflow-backup). Line endings are
 # kept; a file with a byte-order mark, invalid UTF-8, invalid TOML or no
 # write permission is refused and left untouched.
-python3 - "$CONFIG" "$CLIENT_HEADER" "${AXONFLOW_PEP_HANDSHAKE:-}" "${ENDPOINT}/api/v1/mcp-server" <<'PY'
-import os, re, sys, tempfile, tomllib
+PYTHONDONTWRITEBYTECODE=1 python3 - "$CONFIG" "$CLIENT_HEADER" "${AXONFLOW_PEP_HANDSHAKE:-}" \
+  "${ENDPOINT}/api/v1/mcp-server" "${PLUGIN_DIR}/scripts/lib/vendor" <<'PY'
+import os, re, sys, tempfile
 
-config_path, client_header, pep_handshake, server_url = sys.argv[1:5]
+config_path, client_header, pep_handshake, server_url, vendor_dir = sys.argv[1:6]
+try:
+    import tomllib
+except ModuleNotFoundError:
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, vendor_dir)
+    import tomli as tomllib  # same parser as tomllib, for python < 3.11
 
 def die(msg, code=1):
     sys.stderr.write(f"ERROR: {msg}\n")
@@ -134,7 +144,7 @@ managed = {
 }
 owned = {
     BASE: {"url"},
-    HTTP: {"x-axonflow-client", "x-axonflow-pep-handshake"},
+    HTTP: {"x-axonflow-client", "x-axonflow-pep-handshake", "x-license-token"},
     ENV: {"authorization", "x-user-token", "x-license-token"},
 }
 
@@ -163,6 +173,12 @@ except tomllib.TOMLDecodeError as e:
     die(f"config.toml is not valid TOML ({e}); fix it and re-run.")
 
 eol = "\r\n" if "\r\n" in text else "\n"
+
+existing = before.get("mcp_servers", {}).get("axonflow") if isinstance(before.get("mcp_servers"), dict) else None
+if isinstance(existing, dict) and "command" in existing:
+    die("~/.codex/config.toml already has a stdio MCP server named axonflow "
+        "([mcp_servers.axonflow] with command = ...). Adding an HTTP url to it would make codex refuse "
+        "the whole config. Remove that entry (codex mcp remove axonflow) or rename it, then re-run.")
 
 # ---- TOML helpers -------------------------------------------------------
 def q(s):
@@ -206,11 +222,25 @@ def inline(d):
     return "{ " + ", ".join(f"{key(k)} = {value(v)}" for k, v in d.items()) + " }"
 
 def apply(node, d):
-    """Drop owned keys from d (case-insensitive) and add the managed ones."""
-    d = {k: v for k, v in d.items() if k.lower() not in owned[node]}
+    """Drop owned keys from d (case-insensitive) and set the managed ones.
+
+    A managed key that is already present keeps its position, so a second
+    run renders the same inline table as the first.
+    """
+    want = {k.lower(): (k, v) for k, v in managed[node]}
+    out, done = {}, set()
+    for k, v in d.items():
+        lk = k.lower()
+        if lk not in owned[node]:
+            out[k] = v
+        elif lk in want and lk not in done:
+            mk, mv = want[lk]
+            out[mk] = mv
+            done.add(lk)
     for k, v in managed[node]:
-        d[k] = v
-    return d
+        if k.lower() not in done:
+            out[k] = v
+    return out
 
 def render(node, prefix=""):
     if node == BASE:
@@ -351,6 +381,16 @@ for node, d in ((HTTP, httph), (ENV, envh)):
     for k, v in managed[node]:
         if d.get(k) != v:
             problems.append(k)
+# The axonflow server itself must come out exactly as intended: the old
+# entry with the owned keys replaced and nothing else touched. This is what
+# catches a line the editor misread, e.g. a key-like line inside a
+# multi-line string.
+expected = dict(existing) if isinstance(existing, dict) else {}
+expected = apply(BASE, expected)
+for node in (HTTP, ENV):
+    expected[node[-1]] = apply(node, expected.get(node[-1], {}) if isinstance(expected.get(node[-1]), dict) else {})
+if srv != expected:
+    problems.append("[mcp_servers.axonflow] would not come out as intended")
 b2, a2 = dict(before), dict(after)
 for d in (b2, a2):
     if isinstance(d.get("mcp_servers"), dict):

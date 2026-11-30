@@ -146,7 +146,7 @@ mk_body_403_active_policies() {
     "tier": "Pro",
     "wording": "Free tier supports 2 active custom policies. Delete one to make room, or Pro removes the cap.",
     "compare_url": "https://getaxonflow.com/pricing/",
-    "buy_url": "https://buy.stripe.com/bJe28qbztcdVchjdkw8k800"
+    "buy_url": "https://payments.example.invalid/retired-link"
   }
 }
 EOF
@@ -163,7 +163,7 @@ mk_body_jsonrpc_wrapped_envelope() {
     "content": [
       {
         "type": "text",
-        "text": "{\n  \"error\": \"Free tier supports 2 active custom policies. Delete one to make room, or Pro removes the cap.\",\n  \"limit_type\": \"active_policies\",\n  \"tier\": \"Free\",\n  \"limit\": 2,\n  \"remaining\": 0,\n  \"upgrade\": {\n    \"tier\": \"Pro\",\n    \"wording\": \"Free tier supports 2 active custom policies. Delete one to make room, or Pro removes the cap.\",\n    \"compare_url\": \"https://getaxonflow.com/pricing/\",\n    \"buy_url\": \"https://buy.stripe.com/bJe28qbztcdVchjdkw8k800\"\n  }\n}"
+        "text": "{\n  \"error\": \"Free tier supports 2 active custom policies. Delete one to make room, or Pro removes the cap.\",\n  \"limit_type\": \"active_policies\",\n  \"tier\": \"Free\",\n  \"limit\": 2,\n  \"remaining\": 0,\n  \"upgrade\": {\n    \"tier\": \"Pro\",\n    \"wording\": \"Free tier supports 2 active custom policies. Delete one to make room, or Pro removes the cap.\",\n    \"compare_url\": \"https://getaxonflow.com/pricing/\",\n    \"buy_url\": \"https://payments.example.invalid/retired-link\"\n  }\n}"
       }
     ],
     "isError": true
@@ -266,7 +266,7 @@ test_403_active_policies() {
   assert_contains "stderr carries the plugin's own limit line" "$(cat "$stderr_out")" "Free-tier limit reached on AxonFlow"
   assert_not_contains "an older server's Pro upsell is not printed" "$(cat "$stderr_out")" "Pro"
   assert_not_contains "no upgrade line for an envelope that does not name Hosted Starter" "$(cat "$stderr_out")" "[AxonFlow] Upgrade:"
-  assert_not_contains "the retired payment link is never printed" "$(cat "$stderr_out")" "buy.stripe.com"
+  assert_not_contains "the envelope's payment link is never printed" "$(cat "$stderr_out")" "payments.example.invalid"
 
   local tf="$cache/axonflow/throttle-until"
   assert_eq "throttle file exists despite no resets_at" "yes" "$([ -f "$tf" ] && echo yes || echo no)"
@@ -725,12 +725,12 @@ prompt_for() { # <upgrade.tier> <buy_url> <compare_url>: the stderr a fresh shel
 }
 test_tier_gates_the_upgrade_line() {
   local out
-  out=$(prompt_for Pro "https://buy.stripe.com/retired-link" "https://getaxonflow.com/pricing/")
+  out=$(prompt_for Pro "https://payments.example.invalid/retired-link" "https://getaxonflow.com/pricing/")
   assert_contains "Pro envelope: the plugin's own limit line" "$out" "Free-tier limit reached on AxonFlow"
   assert_not_contains "Pro envelope: no server upsell text" "$out" "SERVER-UPSELL-TEXT"
   assert_not_contains "Pro envelope: no upgrade line" "$out" "[AxonFlow] Upgrade:"
   assert_not_contains "Pro envelope: no Pro text" "$out" "Pro"
-  assert_not_contains "Pro envelope: no payment link" "$out" "stripe.com"
+  assert_not_contains "Pro envelope: no payment link" "$out" "payments.example.invalid"
 
   out=$(prompt_for HostedStarter "https://example.invalid/buy" "https://example.invalid/compare")
   assert_not_contains "HostedStarter envelope: no server upsell text" "$out" "SERVER-UPSELL-TEXT"
@@ -739,12 +739,12 @@ test_tier_gates_the_upgrade_line() {
   assert_not_contains "HostedStarter envelope: the envelope's compare_url is not relayed" "$out" "example.invalid/compare"
   assert_contains "HostedStarter envelope: names when the limit resets" "$out" "2099-12-31T23:59:59Z"
 
-  out=$(prompt_for HostedStarter "https://buy.stripe.com/retired-link" "https://example.invalid/compare")
-  assert_contains "with a stripe buy_url: still the public pricing page" "$out" "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
-  assert_not_contains "stripe buy_url is never printed" "$out" "stripe.com"
+  out=$(prompt_for HostedStarter "https://payments.example.invalid/retired-link" "https://example.invalid/compare")
+  assert_contains "with a payment-link buy_url: still the public pricing page" "$out" "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
+  assert_not_contains "payment-link buy_url is never printed" "$out" "payments.example.invalid"
 
-  out=$(prompt_for HostedStarter "https://buy.stripe.com/retired-link" "")
-  assert_contains "with a stripe buy_url and no compare_url: the public pricing page" "$out" "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
+  out=$(prompt_for HostedStarter "https://payments.example.invalid/retired-link" "")
+  assert_contains "with a payment-link buy_url and no compare_url: the public pricing page" "$out" "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
 }
 
 # ---------------------------------------------------------------------------

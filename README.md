@@ -425,7 +425,16 @@ Per-call hooks (terminal command governance) send your credentials on every requ
 bash scripts/install-mcp-with-headers.sh
 ```
 
-This registers AxonFlow as a codex MCP server AND patches your `~/.codex/config.toml` to inject `X-Axonflow-Client: codex-plugin/<version>` (static) plus `Authorization` and `X-User-Token` resolved from the `AXONFLOW_MCP_AUTHORIZATION` and `AXONFLOW_USER_TOKEN` env vars at MCP-session time (Codex omits any header whose env var is unset). The script is idempotent — safe to re-run after a plugin upgrade or credential rotation. It edits `config.toml` in place and rewrites only the lines it owns (the server `url` and these headers): a header you added to those tables, and every other table in the file, stays as it is, line endings included. It checks the result before writing, writes atomically, and keeps a one-time `config.toml.axonflow-backup`. It needs python3 3.11 or later (not the codex CLI), and it refuses, leaving the file untouched and exiting non-zero, a file it cannot edit safely (a byte-order mark, invalid UTF-8 or TOML, or no write permission).
+This registers AxonFlow as a codex MCP server AND patches your `~/.codex/config.toml` to inject `X-Axonflow-Client: codex-plugin/<version>` (static) plus `Authorization` and `X-User-Token` resolved from the `AXONFLOW_MCP_AUTHORIZATION` and `AXONFLOW_USER_TOKEN` env vars at MCP-session time (Codex omits any header whose env var is unset). The script is idempotent — safe to re-run after a plugin upgrade or credential rotation. It edits `config.toml` in place and rewrites only the lines it owns (the server `url` and these headers). Every other line keeps its bytes, line endings included, so a header you added to those tables and every other table stay as they are. A second run changes nothing. It checks the result before writing, writes atomically, and keeps a one-time `config.toml.axonflow-backup`. It needs python3 3.8 or later (stock macOS's 3.9 works), not the codex CLI.
+
+Limits of the installer:
+- A line it owns is rewritten whole, so a comment at the end of that line is dropped. Where the headers or the whole server are written as an inline table (`env_http_headers = { ... }`, or `axonflow = { ... }` under `[mcp_servers]`), that whole line is re-rendered in a normalised form.
+- It refuses, leaving the file untouched and exiting non-zero with a message, whenever it cannot edit safely:
+  - a byte-order mark, invalid UTF-8 or invalid TOML, or no write permission;
+  - an existing stdio server named `axonflow` (`command = ...`); remove or rename it first;
+  - forms it does not edit: a top-level `mcp_servers = { axonflow = { ... } }`, or a multi-line string (in the axonflow tables, or elsewhere) containing a line that looks like a table header or one of its keys.
+  
+  Some of these refusals are cautious; editing the file by hand, or moving the axonflow server to a plain `[mcp_servers.axonflow]` table, resolves them.
 
 Verify with:
 
