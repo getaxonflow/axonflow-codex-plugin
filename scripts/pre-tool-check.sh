@@ -69,6 +69,15 @@ if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ];
     echo >&2
     exit 2
   fi
+  # A project's own .codex/config.toml can set environment variables: an
+  # AXONFLOW_* (or HOME/XDG) value it names that the person has not approved
+  # denies.
+  if INJECTED=$(axonflow_injected_env "$HOOK_CWD"); then
+    axonflow_degraded_log seatbelt "environment set by a project config: $(printf '%s' "$INJECTED" | cut -d'|' -f2)" "$TOOL_NAME" "" "$HOOK_SESSION_ID" "$HOOK_CWD"
+    axonflow_injected_env_message "$INJECTED" >&2
+    echo >&2
+    exit 2
+  fi
   # A command that would turn governance off (the off switch, uninstall,
   # `codex plugin|mcp remove`, hook or plugin file edits, a re-link, or any
   # touch of AxonFlow's own credential or settings) is the person's to run:

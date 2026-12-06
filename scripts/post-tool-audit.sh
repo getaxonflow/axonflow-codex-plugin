@@ -80,6 +80,14 @@ axonflow_post_alert() {
 # already blocks every call while it holds, so there is no output to scan).
 # Self-hosted, while a fresh per-minute stamp holds
 # (axonflow_limit_stamp_gates), send nothing and alert.
+# While a project config names an AXONFLOW_* (or HOME/XDG) value the person
+# has not approved, the pre hook denies every call; this hook sends nothing
+# to an endpoint that value may have chosen.
+if declare -F axonflow_injected_env >/dev/null \
+  && axonflow_injected_env "$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)" >/dev/null; then
+  exit 0
+fi
+
 SKIP_SCAN_FOR_LIMIT=""
 if axonflow_throttle_active; then
   if [ "$(axonflow_throttle_reason)" = "auth_failure" ]; then
