@@ -75,11 +75,22 @@ axonflow_post_alert() {
   exit 0
 }
 
-# The throttle stamp never skips the output scan: it is a file the agent can
-# write. Only the 401 cooldown stays silent here (the PreToolUse hook already
-# blocks every call while it holds, so there is no output to scan).
-if axonflow_throttle_active && [ "$(axonflow_throttle_reason)" = "auth_failure" ]; then
-  exit 0
+# In Hosted mode the throttle stamp never skips the output scan: it is a file
+# the agent can write. The 401 cooldown stays silent here (the PreToolUse hook
+# already blocks every call while it holds, so there is no output to scan).
+# Self-hosted, while a fresh per-minute stamp holds
+# (axonflow_limit_stamp_gates), send nothing and alert.
+SKIP_SCAN_FOR_LIMIT=""
+if axonflow_throttle_active; then
+  if [ "$(axonflow_throttle_reason)" = "auth_failure" ]; then
+    # Silent only while the cooldown is fresh (axonflow_auth_stamp_gates).
+    if ! declare -F axonflow_auth_stamp_gates >/dev/null || axonflow_auth_stamp_gates; then
+      exit 0
+    fi
+  fi
+  if declare -F axonflow_limit_stamp_gates >/dev/null && axonflow_limit_stamp_gates; then
+    SKIP_SCAN_FOR_LIMIT=1
+  fi
 fi
 
 # A limit answer to the output scan: on Hosted the call runs degraded, so no
@@ -91,6 +102,9 @@ axonflow_post_limit() {
   fi
   axonflow_post_alert "GOVERNANCE ALERT: AxonFlow could not check this tool output (the AxonFlow agent reported a limit). Do not use or reference the output in your response until it can be checked."
 }
+if [ -n "$SKIP_SCAN_FOR_LIMIT" ]; then
+  axonflow_post_limit
+fi
 
 AUTH_HEADER=()
 if [ -n "$AUTH" ]; then

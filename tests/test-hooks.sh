@@ -564,30 +564,46 @@ for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED HTTP_429_ENVELOPE; do
 done
 
 echo ""
-echo "--- PreToolUse: a throttle stamp gates nothing: the real check always answers ---"
+echo "--- PreToolUse (self-hosted): a fresh per-minute stamp denies with no request; out of bounds it re-checks ---"
 if [ "${1:-}" = "--live" ]; then
     echo "  SKIP: mock-only trigger"
     ((PASS++)) || true
 else
     TMP_CAP=$(mktemp -d -t axonflow-capthr.XXXXXX)
     mkdir -p "$TMP_CAP/axonflow"
-    n=0
-    for stamp in "9999999999 per_minute" "$(( $(date -u +%s) + 600 )) daily_quota" "$(( $(date -u +%s) + 600 )) monthly_governed_events" "$(( $(date -u +%s) + 600000 )) hitl_approvals_window"; do
-        n=$((n + 1))
-        echo "$stamp" > "$TMP_CAP/axonflow/throttle-until"
+    STAMP="$TMP_CAP/axonflow/throttle-until"
+    stamp_pre() { # <command> <session>: sets EXIT_CODE, STAMP_ERR
         set +e
-        echo "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo hi\"},\"session_id\":\"thr$n\"}" | XDG_CACHE_HOME="$TMP_CAP" AXONFLOW_CONFIG_DIR="$TMP_CAP/config" "$PRE_HOOK" >"$TMP_CAP/stdout" 2>"$TMP_CAP/stderr"
+        echo "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$1\"},\"session_id\":\"$2\"}" | XDG_CACHE_HOME="$TMP_CAP" AXONFLOW_CONFIG_DIR="$TMP_CAP/config" "$PRE_HOOK" >/dev/null 2>"$TMP_CAP/stderr"
         EXIT_CODE=$?
         set -e
-        assert_eq "Stamp '${stamp#* }': the real allow answers" "0" "$EXIT_CODE"
-        assert_empty "Stamp '${stamp#* }': no degraded warning (nothing skipped the check)" "$(cat "$TMP_CAP/stdout")"
-        set +e
-        echo "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo BLOCKED\"},\"session_id\":\"thrb$n\"}" | XDG_CACHE_HOME="$TMP_CAP" AXONFLOW_CONFIG_DIR="$TMP_CAP/config" "$PRE_HOOK" >"$TMP_CAP/stdout" 2>"$TMP_CAP/stderr"
-        EXIT_CODE=$?
-        set -e
-        assert_eq "Stamp '${stamp#* }': a policy block still blocks" "2" "$EXIT_CODE"
+        STAMP_ERR=$(cat "$TMP_CAP/stderr")
+    }
+    for t in per_minute rate_limited; do
+        echo "$(( $(date -u +%s) + 45 )) $t" > "$STAMP"
+        # 'echo hi' is an allow on the mock: a deny naming the limit means no request was made.
+        stamp_pre 'echo hi' "g-$t"
+        assert_eq "Fresh $t stamp: denied with no request" "2" "$EXIT_CODE"
+        assert_contains "Fresh $t stamp: the deny names the limit" "$STAMP_ERR" "reported a limit"
     done
-    assert_file_not_exists "Nothing was logged as degraded" "$TMP_CAP/config/degraded-audit.jsonl"
+    # Each bound re-checks: the mock's real allow answers.
+    echo "$(( $(date -u +%s) + 45 )) per_minute" > "$STAMP"; touch -t "$(date -v-5M +%Y%m%d%H%M.%S 2>/dev/null || date -d '-5 min' +%Y%m%d%H%M.%S)" "$STAMP"
+    stamp_pre 'echo hi' b-stale; assert_eq "Stale per-minute stamp (written 5 min ago): re-checks" "0" "$EXIT_CODE"
+    echo "9999999999 per_minute" > "$STAMP"
+    stamp_pre 'echo hi' b-far; assert_eq "Per-minute stamp with a far deadline: re-checks" "0" "$EXIT_CODE"
+    echo "$(( $(date -u +%s) + 600 )) daily_quota" > "$STAMP"
+    stamp_pre 'echo hi' b-daily; assert_eq "Daily stamp: gates nothing" "0" "$EXIT_CODE"
+    echo "$(( $(date -u +%s) + 45 )) daily_quota" > "$STAMP"
+    stamp_pre 'echo hi' b-daily-near; assert_eq "Fresh daily stamp with a near deadline: gates nothing" "0" "$EXIT_CODE"
+    echo "$(( $(date -u +%s) + 600 )) monthly_governed_events" > "$STAMP"
+    stamp_pre 'echo hi' b-monthly; assert_eq "Monthly stamp: gates nothing" "0" "$EXIT_CODE"
+    echo "$(( $(date -u +%s) + 600000 )) hitl_approvals_window" > "$STAMP"
+    stamp_pre 'echo hi' b-hitl; assert_eq "Object-count stamp: gates nothing" "0" "$EXIT_CODE"
+    echo "$(( $(date -u +%s) + 45 )) per_minute" > "$STAMP"; touch -t "$(date -v+1H +%Y%m%d%H%M.%S 2>/dev/null || date -d '+1 hour' +%Y%m%d%H%M.%S)" "$STAMP"
+    stamp_pre 'echo hi' b-future; assert_eq "Per-minute stamp with a future mtime: re-checks" "0" "$EXIT_CODE"
+    echo "$(( $(date -u +%s) + 600 )) daily_quota" > "$STAMP"
+    stamp_pre 'echo BLOCKED' b-block; assert_eq "Daily stamp: a policy block still blocks (the check ran)" "2" "$EXIT_CODE"
+    assert_file_not_exists "Nothing was logged as degraded (self-hosted never degrades)" "$TMP_CAP/config/degraded-audit.jsonl"
     rm -rf "$TMP_CAP"
 fi
 
@@ -599,7 +615,7 @@ if [ "${1:-}" = "--live" ]; then
 else
     TMP_CAP=$(mktemp -d -t axonflow-authhr.XXXXXX)
     mkdir -p "$TMP_CAP/axonflow"
-    echo "$(( $(date -u +%s) + 600 )) auth_failure" > "$TMP_CAP/axonflow/throttle-until"
+    echo "$(( $(date -u +%s) + 200 )) auth_failure" > "$TMP_CAP/axonflow/throttle-until"
     set +e
     echo '{"tool_name":"Bash","tool_input":{"command":"echo hi"}}' | env -u AXONFLOW_USER_TOKEN XDG_CACHE_HOME="$TMP_CAP" "$PRE_HOOK" >/dev/null 2>"$TMP_CAP/stderr"
     EXIT_CODE=$?
@@ -766,7 +782,7 @@ else
 fi
 
 echo ""
-echo "--- PostToolUse: a quota stamp does not skip the output scan ---"
+echo "--- PostToolUse (self-hosted): a quota stamp does not skip the scan; a fresh per-minute stamp alerts with no request ---"
 if [ "${1:-}" = "--live" ]; then
     echo "  SKIP: mock-only trigger"
     ((PASS++)) || true
@@ -780,6 +796,12 @@ else
     set -e
     assert_eq "Exit code is 0 with a quota stamp" "0" "$EXIT_CODE"
     assert_contains "The output was still scanned (the policy answer reaches the model)" "$OUTPUT" "blocked by policy"
+    echo "$(( $(date -u +%s) + 45 )) per_minute" > "$TMP_CAP/axonflow/throttle-until"
+    set +e
+    OUTPUT=$(echo '{"tool_name":"Bash","tool_input":{"command":"cat data"},"tool_response":{"stdout":"BLOCKED_OUTPUT here","exitCode":0}}' | XDG_CACHE_HOME="$TMP_CAP" "$POST_HOOK" 2>/dev/null)
+    set -e
+    assert_contains "Fresh per-minute stamp: the post hook alerts" "$OUTPUT" "reported a limit"
+    assert_not_contains "Fresh per-minute stamp: no scan was made" "$OUTPUT" "blocked by policy"
     rm -rf "$TMP_CAP"
 fi
 

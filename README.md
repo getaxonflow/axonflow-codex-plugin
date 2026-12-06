@@ -546,13 +546,13 @@ When the plugin's hooks hit a plan limit (daily or monthly governed events, acti
 [AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)
 ```
 
-The plugin also stamps a local file from the response's `Retry-After` header. It is used only to word the warning (when the limit resets); it never lets a call skip its check, because it is a file the agent could write. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
+The plugin also stamps a local file from the response's `Retry-After` header. It is used only to word the warning (when the limit resets); it never lets a Hosted call skip its check, because it is a file the agent could write. On a self-hosted deployment, a fresh per-minute or rate-limit stamp keeps calls off the network, and denied, for at most two minutes, so a real per-minute lockout is not extended by re-checks; a stamp written by hand can only deny. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
 
 ### When governance is degraded: not linked, or over a Hosted limit
 
 AxonFlow never bricks a session. On Hosted, in three cases the hook lets a shell command run unchecked instead of blocking it:
 
-- **Not linked.** No linked Hosted credential (missing, expired or unreadable). Nothing is sent to AxonFlow.
+- **Not linked.** No linked Hosted credential (missing, expired or unreadable). Nothing is sent to AxonFlow. A conversation that started linked never degrades this way: if its credential later goes missing, unreadable, expired or changed, every call is blocked until you re-link in your own terminal, so an agent cannot unlink its own session.
 - **Over a request limit.** Any 429 (the monthly governed-event allowance, a daily quota, a per-minute limit) or a recognised limit envelope. Every call still asks AxonFlow, so governance resumes by itself when the limit resets.
 - **No active plan.** HTTP 402. The warning names the Hosted Portal. Degraded calls get no governance, not the paid product.
 
@@ -562,9 +562,11 @@ While degraded:
 - Every call is logged locally to `$AXONFLOW_CONFIG_DIR/degraded-audit.jsonl` (default `~/.config/axonflow/degraded-audit.jsonl`; file mode `0600`, directory `0700`). One JSON line per call: `ts`, `client`, `kind` (`unlinked`, `limit`, `seatbelt` or `host_management`), `detail`, `tool_name`, `session_id`, `cwd`, `statement_sha256` and `statement_head` (the first 500 characters of the command). The plugin only appends to this file.
 - **The local seatbelt stays on**, in every mode, with no network: a recursive `rm` of `/`, a top-level system directory or the home directory, `rm --no-preserve-root`, a recursive `chmod`/`chown` of `/` or the home directory, `mkfs`, `newfs`, `wipefs`, `diskutil` erase commands, `dd` or a redirect onto a disk device, `find / -delete` and the fork bomb, also inside `sudo`, `env`, `xargs`, `bash -c`, `eval` and `$(...)`.
 
-**Turning AxonFlow off is yours to do, not the agent's.** Codex has no command that disables a plugin, so the plugin has a switch: `bash <plugin>/scripts/axonflow-off.sh off|on|status`. Both hooks read it on every call, so a running session honours it at once. Run `off` in your own terminal. When the agent tries to run it, or to write the switch file, uninstall the plugin, `codex plugin remove` or `codex mcp remove` AxonFlow, edit `~/.codex/hooks.json`, `~/.codex/config.toml` or the plugin's files, or re-link with `--replace`, `--endpoint` or `--portal`, the hook blocks the command and shows you the exact command to run. (Codex 0.174 hooks cannot ask for approval: `permissionDecision: "ask"` is refused.)
+**Turning AxonFlow off is yours to do, not the agent's.** Codex has no command that disables a plugin, so the plugin has a switch: `bash <plugin>/scripts/axonflow-off.sh off|on|status`. Both hooks read it on every call, so a running session honours it at once. Run `off` in your own terminal. When the agent tries to run it, or to write the switch file, uninstall the plugin, `codex plugin remove` or `codex mcp remove` AxonFlow, edit `~/.codex/hooks.json`, `~/.codex/config.toml` or the plugin's files, touch AxonFlow's own credential and settings directory (`~/.config/axonflow`, however the path is written), or re-link with `--replace`, `--endpoint` or `--portal`, the hook blocks the command and shows you the exact command to run. This check only tightens an allow: the seatbelt and AxonFlow's own decision come first, and their block stands. (Codex 0.174 hooks cannot ask for approval: `permissionDecision: "ask"` is refused.)
 
 A short allow-list runs with no policy check, so a session can see the plugin's state or link it: `codex plugin list`, `codex mcp list`, `axonflow-off.sh on` and `axonflow-off.sh status` at the plugin's exact path, and `node <plugin>/scripts/hosted-link.mjs` with no argument or with `--help`. The match is exact: any other argument, path, separator or substitution goes to the policy check.
+
+After a rejected credential (HTTP 401) the hook blocks for a short cooldown without asking AxonFlow again. A cooldown stamp counts only while it is at most 5 minutes old and ends within 5 minutes; any other stamp is ignored and the call is checked again.
 
 Codex's hooks see shell tools only (`Bash`, `exec_command`, `shell`). Codex's own file-editing tool is not hooked, so it is not checked, degraded or not.
 

@@ -20,16 +20,32 @@
 INPUT=$(cat)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
+# One exit path. Temporary files are removed here, and a command that would
+# turn governance off (OFF_REASON, below) is decided here: the seatbelt and
+# the server (or a degrade or fail-open rule) decide first, and only a final
+# ALLOW is turned into the governance-off deny. A deny stays the deny it was.
+_AXONFLOW_TMP_FILES=()
+OFF_REASON=""
+OFF_COMMAND=""
+# shellcheck disable=SC2329 # invoked by the EXIT trap below
+axonflow_pre_exit() {
+  local rc=$?
+  if [ -n "$OFF_REASON" ] && [ "$rc" -eq 0 ]; then
+    axonflow_degraded_log seatbelt "governance off needs a person: ${OFF_REASON#*|}" "${TOOL_NAME:-}" "$OFF_COMMAND" "${HOOK_SESSION_ID:-}" "${HOOK_CWD:-}"
+    axonflow_governance_off_deny "$OFF_REASON" "$OFF_COMMAND" >&2
+    echo >&2
+    rc=2
+  fi
+  if [ "${#_AXONFLOW_TMP_FILES[@]}" -gt 0 ]; then rm -f "${_AXONFLOW_TMP_FILES[@]}"; fi
+  exit "$rc"
+}
+trap axonflow_pre_exit EXIT
+
 # Recovery and the local seatbelt run first, in every mode, with no network:
 #   - the off switch (scripts/axonflow-off.sh off) stands the hooks down at
 #     once, even in a session that loaded them before it was set;
 #   - an exact allow-list (`codex plugin list`, `codex mcp list`, the off
 #     switch's on/status, the link script with no argument) is never checked;
-#   - a command that would turn governance off (the off switch, uninstall,
-#     `codex plugin|mcp remove`, hook or plugin file edits, a re-link) is
-#     denied with the command for the person to run: Codex 0.174 refuses
-#     permissionDecision "ask" from this hook, and the agent never switches
-#     its own governance off;
 #   - a catastrophic command (recursive rm of / or the home directory, a disk
 #     format, ...) is blocked with no server: a seatbelt, not policy.
 if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ]; then
@@ -47,17 +63,23 @@ if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ];
     axonflow_degraded_log host_management "allow-listed plugin management command, not checked" "$TOOL_NAME" "$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")" "$HOOK_SESSION_ID" "$HOOK_CWD"
     exit 0
   fi
-  if OFF_REASON=$(axonflow_governance_off_reason "$TOOL_NAME" "$TOOL_INPUT"); then
-    axonflow_degraded_log seatbelt "governance off needs a person: $OFF_REASON" "$TOOL_NAME" "$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")" "$HOOK_SESSION_ID" "$HOOK_CWD"
-    axonflow_governance_off_deny "$OFF_REASON" >&2
-    echo >&2
-    exit 2
-  fi
   if SEATBELT_RULE=$(axonflow_catastrophic_reason "$TOOL_NAME" "$TOOL_INPUT"); then
     axonflow_degraded_log seatbelt "$SEATBELT_RULE" "$TOOL_NAME" "$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")" "$HOOK_SESSION_ID" "$HOOK_CWD"
     axonflow_seatbelt_reason "$SEATBELT_RULE" >&2
     echo >&2
     exit 2
+  fi
+  # A command that would turn governance off (the off switch, uninstall,
+  # `codex plugin|mcp remove`, hook or plugin file edits, a re-link, or any
+  # touch of AxonFlow's own credential or settings) is the person's to run:
+  # Codex 0.174 refuses permissionDecision "ask" from this hook. It goes
+  # through every check below, and if they would allow it, it is DENIED at
+  # exit (axonflow_pre_exit) with the command for the person to run.
+  if OFF_REASON=$(axonflow_governance_off_reason "$TOOL_NAME" "$TOOL_INPUT"); then
+    OFF_COMMAND=$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")
+    _AXONFLOW_OFF_PENDING=1
+  else
+    OFF_REASON=""
   fi
 fi
 
@@ -212,9 +234,21 @@ axonflow_pre_limit() {
 # Hosted with no linked credential: the call runs, with a warning that names
 # the exact link command (operator ruling 2026-12-06: degrade, never brick a
 # session). Nothing is sent to AxonFlow, so nothing is metered.
+# A session that ran linked never falls back to ungoverned: if its credential
+# goes missing, unreadable, expired or changed mid-session, every call is
+# DENIED until the person re-links (a session must not be able to unlink
+# itself).
 if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -z "$AUTH" ]; then
   [ -n "${TOOL_NAME:-}" ] || exit 0
+  if [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ] && axonflow_session_was_linked "${HOOK_SESSION_ID:-}"; then
+    axonflow_relink_message >&2
+    echo >&2
+    exit 2
+  fi
   axonflow_pre_degrade unlinked "no linked Hosted credential" "$(axonflow_unlinked_message)" "$(axonflow_unlinked_reminder)"
+fi
+if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ]; then
+  axonflow_mark_linked_session "${HOOK_SESSION_ID:-}"
 fi
 
 # Build auth header array safely (avoids word-splitting)
@@ -334,17 +368,26 @@ if [ -z "$STATEMENT" ] || [ "$STATEMENT" = "null" ] || [ "$STATEMENT" = "{}" ]; 
   exit 0
 fi
 
-# The throttle stamp never lets a call skip its check: a stamp is a file the
-# agent can write, so a limit is believed only from the server's answer to
-# THIS call (below). The one stamp that still acts is the auth-failure
-# cooldown, and it only blocks: a revoked device credential must never turn
+# In Hosted mode no limit stamp lets a call skip its check: a stamp is a file
+# the agent can write, so a limit is believed only from the server's answer to
+# THIS call (below). Self-hosted, a fresh per-minute or rate-limit stamp
+# keeps the call off the network, denied, for at most 120 s
+# (axonflow_limit_stamp_gates): an older self-hosted platform extends a
+# lockout when re-checked, and a forged stamp can only deny. The auth-failure
+# cooldown only blocks: a revoked device credential must never turn
 # governance off for five minutes, and a forged one can only deny.
 if axonflow_throttle_active; then
   THROTTLE_TYPE=$(axonflow_throttle_reason)
-  if [ "$THROTTLE_TYPE" = "auth_failure" ]; then
+  # The auth-failure cooldown acts only while fresh (at most 300 s old, a
+  # deadline at most 300 s ahead: axonflow_auth_stamp_gates); a forged or
+  # stale one is ignored and the call is checked again.
+  if [ "$THROTTLE_TYPE" = "auth_failure" ] && { [ -z "${_AXONFLOW_DEGRADED_LOADED:-}" ] || axonflow_auth_stamp_gates; }; then
     HINT_SUFFIX=""
     if [ -n "${AXONFLOW_USER_TOKEN:-}" ]; then HINT_SUFFIX=" ${USER_TOKEN_HINT}"; fi
     axonflow_pre_deny "AxonFlow governance blocked: the AxonFlow agent rejected authentication (HTTP 401) and an auth-failure cooldown is active.${HINT_SUFFIX}"
+  fi
+  if [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ] && axonflow_limit_stamp_gates; then
+    axonflow_pre_limit "$THROTTLE_TYPE"
   fi
 fi
 
@@ -358,7 +401,7 @@ fi
 # before we fall through to the JSON-RPC parser.
 PRECHECK_BODY=$(mktemp)
 PRECHECK_HEADERS=$(mktemp)
-trap 'rm -f "$PRECHECK_BODY" "$PRECHECK_HEADERS"' EXIT
+_AXONFLOW_TMP_FILES+=("$PRECHECK_BODY" "$PRECHECK_HEADERS")
 HTTP_CODE=$(curl -sS --max-time "$REQUEST_TIMEOUT_SECONDS" \
   -D "$PRECHECK_HEADERS" -o "$PRECHECK_BODY" -w '%{http_code}' \
   -X POST "${ENDPOINT}/api/v1/mcp-server" \

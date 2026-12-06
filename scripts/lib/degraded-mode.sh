@@ -399,6 +399,45 @@ axonflow_host_management_command() {
   return 1
 }
 
+# axonflow_normalize_paths <text>: <text> with the home directory spelled
+# out (`~/`, `$HOME`, `${HOME}`) and every path's `//`, `/./` and `x/../`
+# collapsed, so a governance path is matched however it is written.
+axonflow_normalize_paths() {
+  local t="$1" prev
+  t="${t//\$\{HOME\}/$HOME}"
+  t="${t//\$HOME/$HOME}"
+  t=$(printf '%s' "$t" | sed -E "s#(^|[[:space:]=:'\"])~/#\\1${HOME//#/\\#}/#g")
+  while :; do
+    prev="$t"
+    t=$(printf '%s' "$t" | sed -E -e 's#//+#/#g' -e 's#/\./#/#g' -e 's#/\.$#/#' -e 's#/[^/[:space:]]+/\.\./#/#' -e 's#/[^/[:space:]]+/\.\.([[:space:]]|$)#/\1#')
+    [ "$t" = "$prev" ] && break
+  done
+  printf '%s' "$t"
+}
+
+# _axonflow_config_dir: AxonFlow's config directory (credentials, the local
+# log, the linked-session markers), normalized.
+_axonflow_config_dir() {
+  axonflow_normalize_paths "${_AXONFLOW_DEGRADED_LOG_DIR%/}"
+}
+
+# _axonflow_touches_config <path text>: 0 when the (normalized) text names
+# AxonFlow's config directory (or the directory itself). Reading, moving,
+# chmod-ing or editing anything there (a credential, its expires_at or
+# endpoint, a linked-session marker) can turn a linked install into an
+# unlinked one, so it is the person's to do.
+_axonflow_touches_config() {
+  local t c
+  t=$(axonflow_normalize_paths "$1")
+  c=$(_axonflow_config_dir)
+  [ -n "$c" ] && [ "$c" != / ] || return 1
+  case "$t" in *"$c"/*|*"$c"|*"$c"[[:space:]\;\&\|\)\<\>\`\'\"]*) return 0 ;; esac
+  printf '%s' "$t" | grep -Eq '(^|[^A-Za-z0-9_])AXONFLOW_CONFIG_DIR([^A-Za-z0-9_]|$)' && return 0
+  # The files by name, so a relative path (cd ~/.config; ... axonflow/...)
+  # is caught too.
+  printf '%s' "$t" | grep -Eq '(^|[^A-Za-z0-9_.-])(axonflow/)?(hosted-[a-z-]+\.json|try-registration\.json|user-token\.json|linked-sessions)([^A-Za-z0-9_.-]|$)'
+}
+
 # axonflow_governance_off_reason <tool_name> <tool_input_json>: prints why and
 # returns 0 when a shell command would turn AxonFlow governance off or point
 # it elsewhere: the off switch (`axonflow-off.sh off`, or its file), the
@@ -413,36 +452,45 @@ axonflow_governance_off_reason() {
   local cmd text dir write='(^|[^a-z_-])(rm|mv|cp|ln|chmod|chown|sed|perl|tee|truncate|touch|install|dd|python3?|node|ruby)([^a-z_-]|$)|>'
   cmd=$(axonflow_shell_command "$1" "$2") || return 1
   text=$(printf '%s' "$cmd" | tr -d "\"'\\\\")
+  text=$(axonflow_normalize_paths "$text")
   dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)"
   if printf '%s' "$text" | grep -Eq 'axonflow-off\.sh[^;&|]*(^|[^a-z])off([^a-z]|$)'; then
-    printf 'it turns AxonFlow governance off'; return 0
+    printf 'off|it turns AxonFlow governance off'; return 0
   fi
-  if printf '%s' "$text" | grep -q 'codex-governance-off'; then
-    printf 'it touches the AxonFlow off switch'; return 0
+  if printf '%s' "$text" | grep -q 'hosted-link\.mjs' && printf '%s' "$text" | grep -Eq -- '--(replace|endpoint|portal)([^a-z]|$)'; then
+    printf 'config|it re-links AxonFlow to another account or endpoint'; return 0
+  fi
+  if printf '%s' "$text" | grep -q 'codex-governance-off' || _axonflow_touches_config "$text"; then
+    printf "config|it touches AxonFlow's saved credential, settings or off switch"; return 0
   fi
   if printf '%s' "$text" | grep -Eq '(^|/)uninstall\.sh' && printf '%s' "$text" | grep -Fq "$dir"; then
-    printf 'it uninstalls the AxonFlow plugin'; return 0
+    printf 'off|it uninstalls the AxonFlow plugin'; return 0
   fi
   if printf '%s' "$text" | grep -Eq '(^|[^a-z_-])codex[[:space:]]+(plugin|mcp)[[:space:]]+remove([^a-z]|$)' && printf '%s' "$text" | grep -qi 'axonflow'; then
-    printf 'it removes AxonFlow from Codex'; return 0
+    printf 'off|it removes AxonFlow from Codex'; return 0
   fi
   if printf '%s' "$text" | grep -Eq '\.codex/(hooks\.json|config\.toml)' && printf '%s' "$text" | grep -Eq "$write"; then
-    printf "it changes Codex's hook configuration"; return 0
+    printf "off|it changes Codex's hook configuration"; return 0
   fi
   if printf '%s' "$text" | grep -Fq "$dir" && printf '%s' "$text" | grep -Eq "$write" \
     && ! printf '%s' "$text" | grep -Eq "^node $dir/hosted-link\.mjs( --help)?\$"; then
-    printf 'it changes the installed AxonFlow plugin'; return 0
-  fi
-  if printf '%s' "$text" | grep -q 'hosted-link\.mjs' && printf '%s' "$text" | grep -Eq -- '--(replace|endpoint|portal)([^a-z]|$)'; then
-    printf 'it re-links AxonFlow to another account or endpoint'; return 0
+    printf 'off|it changes the installed AxonFlow plugin'; return 0
   fi
   return 1
 }
 
-# axonflow_governance_off_deny <reason>: the deny text. It names the exact
-# command for the person to run in their own terminal.
+# axonflow_governance_off_deny <kind|reason> <command>: the deny text. A
+# command that would turn governance off names the off switch; one that
+# touches AxonFlow's own credential or settings names the exact command. In
+# both cases it is for the person to run in their own terminal.
 axonflow_governance_off_deny() {
-  printf '%s' "AxonFlow: this command needs you, not the agent, because $1. Codex cannot ask for approval from a hook, so it is blocked. To turn AxonFlow governance off, run this yourself in a terminal: $(axonflow_off_command)"
+  local kind="${1%%|*}" why="${1#*|}" fix
+  if [ "$kind" = config ]; then
+    fix="If you want it done, run it yourself in a terminal: $2"
+  else
+    fix="To turn AxonFlow governance off, run this yourself in a terminal: $(axonflow_off_command)"
+  fi
+  printf '%s' "AxonFlow: this command needs you, not the agent, because $why. Codex cannot ask for approval from a hook, so it is blocked. $fix"
 }
 
 # axonflow_recovery_hint: appended to every remaining deny.
@@ -480,9 +528,95 @@ axonflow_throttle_deadline() {
   awk 'NR==1 {print $1}' "${_AXONFLOW_THROTTLE_FILE:-${XDG_CACHE_HOME:-$HOME/.cache}/axonflow/throttle-until}" 2>/dev/null
 }
 
+# axonflow_auth_stamp_gates: 0 while a FRESH auth-failure cooldown stamp
+# holds: written at most 300 s ago (not in the future) and with a deadline
+# at most 300 s ahead. Any other auth-failure stamp (a forged far deadline,
+# an old file) gates nothing: the call is checked over the network again.
+axonflow_auth_stamp_gates() {
+  local f="${_AXONFLOW_THROTTLE_FILE:-${XDG_CACHE_HOME:-$HOME/.cache}/axonflow/throttle-until}" type mtime now deadline
+  type=$(awk 'NR==1 {print $2}' "$f" 2>/dev/null)
+  [ "$type" = auth_failure ] || return 1
+  mtime=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null)
+  now=$(date -u +%s)
+  [[ "$mtime" =~ ^[0-9]+$ ]] || return 1
+  [ "$mtime" -le "$now" ] && [ $((now - mtime)) -le 300 ] || return 1
+  deadline=$(awk 'NR==1 {print $1}' "$f" 2>/dev/null)
+  [[ "$deadline" =~ ^[0-9]{1,12}$ ]] && [ "$deadline" -gt "$now" ] && [ "$deadline" -le $((now + 300)) ]
+}
+
+# --- linked sessions -----------------------------------------------------------
+
+# A conversation that was governed with a linked Hosted credential must not
+# fall back to ungoverned when that credential later goes missing, unreadable,
+# expired or changed: that would let a session unlink itself. The marker
+# lives in AxonFlow's config directory, which the agent cannot touch
+# (axonflow_governance_off_reason).
+_axonflow_session_marker() {
+  local sid
+  sid=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9_.-' | cut -c1-128)
+  case "$sid" in ''|.|..) return 1 ;; esac
+  printf '%s/linked-sessions/%s' "$_AXONFLOW_DEGRADED_LOG_DIR" "$sid"
+}
+
+# axonflow_mark_linked_session <session_id>: records that this session ran
+# governed. Never fails the hook.
+axonflow_mark_linked_session() {
+  local m
+  m=$(_axonflow_session_marker "$1") || return 0
+  [ -f "$m" ] && return 0
+  (
+    umask 077
+    mkdir -p "${m%/*}" 2>/dev/null || exit 0
+    [ -L "${m%/*}" ] && exit 0
+    : > "$m" 2>/dev/null
+  ) || true
+  return 0
+}
+
+# axonflow_session_was_linked <session_id>: 0 when this session ran governed.
+axonflow_session_was_linked() {
+  local m
+  m=$(_axonflow_session_marker "$1") || return 1
+  [ -f "$m" ]
+}
+
+axonflow_relink_message() {
+  printf '%s' "AxonFlow governance blocked: this conversation started linked to AxonFlow, and its saved credential is no longer valid (missing, unreadable, expired or changed). Governance does not switch off mid-conversation. Re-link yourself in a terminal: $(axonflow_link_command)"
+}
+
+# axonflow_limit_stamp_gates: 0 when the active (non-auth) throttle stamp
+# should keep this call off the network. Self-hosted only (in Hosted mode no
+# stamp gates: every call is checked, and only the server's answer to it
+# degrades it). Only a per-minute or plain rate limit gates, so a real
+# per-minute back-off is not re-sent into the limiter, and only for at most
+# 120 s: from when the stamp was written AND before its own deadline. Every
+# other stamp (a day- or month-long limit, a feature or object-count limit)
+# gates nothing. A gated self-hosted call is denied, so a stamp written by
+# hand can only deny, for two minutes at most. (Same rule and shape as the
+# Claude Code plugin's.)
+axonflow_limit_stamp_gates() {
+  local f="${_AXONFLOW_THROTTLE_FILE:-${XDG_CACHE_HOME:-$HOME/.cache}/axonflow/throttle-until}" type mtime now window deadline
+  [ "${AXONFLOW_MODE:-}" = "community-saas" ] && return 1
+  type=$(awk 'NR==1 {print $2}' "$f" 2>/dev/null)
+  case "$type" in
+    per_minute|rate_limited) window=120 ;;
+    *) return 1 ;;
+  esac
+  mtime=$(stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null)
+  now=$(date -u +%s)
+  [[ "$mtime" =~ ^[0-9]+$ ]] || return 1
+  [ "$mtime" -le "$now" ] || return 1
+  [ $((now - mtime)) -le "$window" ] || return 1
+  deadline=$(awk 'NR==1 {print $1}' "$f" 2>/dev/null)
+  [[ "$deadline" =~ ^[0-9]{1,12}$ ]] && [ "$deadline" -le $((now + window)) ]
+}
+
 # axonflow_system_message <text>: one hook JSON document that shows <text> to
 # the user and leaves the decision to Codex's normal approval flow (Codex's
 # hook output schema, pre-tool-use.command.output, carries systemMessage).
+# While a governance-off call is pending (the pre hook will turn its allow
+# into a deny at exit), no allow document is printed.
 axonflow_system_message() {
+  [ -n "${_AXONFLOW_OFF_PENDING:-}" ] && return 0
   jq -cn --arg m "$1" '{systemMessage: $m}'
 }
