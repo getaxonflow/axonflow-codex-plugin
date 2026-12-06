@@ -46,6 +46,13 @@ if [ "$mode" = "community-saas" ] && [ -z "${AXONFLOW_AUTH:-}" ]; then
     exit 0
   fi
 fi
+# (AXONFLOW_MODE, not $mode: the bootstrap reuses that name for a file mode.)
+if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -n "${AXONFLOW_AUTH:-}" ]; then
+  # Started linked: mark the session, so a credential that goes missing later
+  # blocks instead of degrading (axonflow_session_was_linked).
+  axonflow_mark_linked_session "$SID"
+  axonflow_prune_linked_sessions
+fi
 
 # A request limit is announced by the first tool call, from the server's own
 # answer: the throttle stamp is a file the agent can write, so it decides

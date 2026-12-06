@@ -81,6 +81,15 @@ if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ];
   else
     OFF_REASON=""
   fi
+elif [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ]; then
+  # No jq: the seatbelt still reads the command (sed, one-line hook JSON).
+  # shellcheck disable=SC1091
+  . "${SCRIPT_DIR}/lib/degraded-mode.sh"
+  if NOJQ_RULE=$(axonflow_catastrophic_reason_nojq "$INPUT"); then
+    axonflow_seatbelt_reason "$NOJQ_RULE" >&2
+    echo >&2
+    exit 2
+  fi
 fi
 
 # Recognize equivalent Hosted origins before dependency checks or mode selection.

@@ -36,10 +36,16 @@ AXONFLOW_DEGRADED_LOG="${_AXONFLOW_DEGRADED_LOG_DIR}/degraded-audit.jsonl"
 # "$HOME/*" count as the home directory.
 _axonflow_protected_target() {
   local t="$1" home="${HOME:-}"
+  # A path from /, ~ or $HOME that climbs with ".." can name anything above
+  # its start (~/../$USER is the home directory): treat it as protected.
+  case "$t" in
+    /*/..|/*/../*|"~"/..|"~"/../*|"\$HOME"/..|"\$HOME"/../*) return 0 ;;
+  esac
   while :; do
     case "$t" in
       /) break ;;
       */\*) t="${t%/\*}" ;;
+      */.\*) t="${t%/.\*}" ;;
       */.) t="${t%/.}" ;;
       */) t="${t%/}" ;;
       *) break ;;
@@ -71,8 +77,12 @@ _axonflow_catastrophic_segment() {
   # '-ex''ec' both read as -exec.
   seg="${seg//\"/}"
   seg="${seg//\'/}"
+  # Redirections are not arguments: `rm -rf ~>/dev/null` removes ~.
+  seg=$(printf '%s' "$seg" | LC_ALL=C sed -E 's/[0-9]*(&>>|&>|>>|>\||>&|<&|<>|>|<)[[:space:]]*[^[:space:]]*/ /g')
   read -r -a words <<<"$seg" || true
   n=${#words[@]}
+  # \rm and rm run the same program (the backslash only skips an alias).
+  for i in "${!words[@]}"; do words[$i]="${words[$i]#\\}"; done
   i=0
   # Skip wrappers that run the next word as the command.
   local wrapper=""
@@ -80,6 +90,8 @@ _axonflow_catastrophic_segment() {
     w="${words[$i]}"
     case "$w" in
       sudo|doas|command|nohup|nice|time|exec|builtin|env|xargs|caffeinate|timeout|gtimeout) wrapper="$w"; i=$((i + 1)) ;;
+      # Shell keywords that start a command list run the next word too.
+      if|then|do|else|elif|while|until|!) i=$((i + 1)) ;;
       -*)
         [ -n "$wrapper" ] || break
         # Options that take a value: skip the value too (sudo -u root, env -u X, timeout -s KILL).
@@ -94,7 +106,9 @@ _axonflow_catastrophic_segment() {
     esac
   done
   [ "$i" -lt "$n" ] || return 1
-  base="${words[$i]##*/}"
+  # r\m runs rm: backslashes inside the command word are quoting only.
+  base="${words[$i]//\\/}"
+  base="${base##*/}"
   case "$base" in
     bash|sh|zsh|dash|ksh|fish|eval)
       [ "$depth" -lt 3 ] || return 1
@@ -105,6 +119,8 @@ _axonflow_catastrophic_segment() {
         local j=$((i + 1))
         while [ "$j" -lt "$n" ]; do
           if [ "${words[$j]}" = "-c" ] || [[ "${words[$j]}" =~ ^-[a-z]*c$ ]]; then
+            # bash -c -- 'cmd': "--" ends the options, the command follows it.
+            if [ "${words[$((j + 1))]:-}" = "--" ]; then j=$((j + 1)); fi
             rest="${words[*]:$((j + 1))}"
             break
           fi
@@ -127,12 +143,33 @@ _axonflow_catastrophic_segment() {
         elif [ "$opts" = 1 ] && [[ "$w" == -* ]] && [ "$w" != "-" ]; then
           case "$w" in -*[rR]*) recursive=1 ;; esac
         elif _axonflow_protected_target "$w"; then
-          target="$w"
+          # Taking ownership of Homebrew's prefix is its documented fix, not damage.
+          case "$base:${w%/}" in chown:/usr/local|chgrp:/usr/local|chown:/opt/homebrew|chgrp:/opt/homebrew) ;; *) target="$w" ;; esac
+        elif [ -n "${_AXONFLOW_CD_PROTECTED:-}" ]; then
+          # After `cd <protected dir>`, *, . and ./* name that directory.
+          case "$w" in '*'|.|./|'./*'|'.*') target="$w (in $_AXONFLOW_CD_PROTECTED)" ;; esac
         fi
         k=$((k + 1))
       done
       if [ "$recursive" = 1 ] && [ -n "$target" ]; then
         printf '%s' "a recursive $base of $target"
+        return 0
+      fi
+      # `echo ~ | xargs rm -rf`: the targets arrive on stdin.
+      if [ "$recursive" = 1 ] && [ "$wrapper" = xargs ] && [ -n "${_AXONFLOW_PIPE_PROTECTED:-}" ]; then
+        printf '%s' "a recursive $base of $_AXONFLOW_PIPE_PROTECTED (through xargs)"
+        return 0
+      fi
+      ;;
+    rsync)
+      # rsync --delete into a protected directory empties it.
+      local k=$((i + 1)) del=0 last=""
+      while [ "$k" -lt "$n" ]; do
+        case "${words[$k]}" in --delete*|--del) del=1 ;; -*) ;; *) last="${words[$k]}" ;; esac
+        k=$((k + 1))
+      done
+      if [ "$del" = 1 ] && [ -n "$last" ] && _axonflow_protected_target "$last"; then
+        printf '%s' "an rsync --delete into $last"
         return 0
       fi
       ;;
@@ -141,9 +178,13 @@ _axonflow_catastrophic_segment() {
       return 0
       ;;
     diskutil)
-      case "${words[$((i + 1))]:-}" in
-        eraseDisk|eraseVolume|zeroDisk|randomDisk|secureErase|partitionDisk|reformat|eraseVolume*|apfs)
-          if [ "${words[$((i + 1))]:-}" != apfs ] || [[ "${words[$((i + 2))]:-}" =~ ^(deleteContainer|deleteVolume|eraseVolume)$ ]]; then
+      # diskutil verbs are case-insensitive (erasedisk works like eraseDisk).
+      local verb sub
+      verb=$(printf '%s' "${words[$((i + 1))]:-}" | tr '[:upper:]' '[:lower:]')
+      sub=$(printf '%s' "${words[$((i + 2))]:-}" | tr '[:upper:]' '[:lower:]')
+      case "$verb" in
+        erasedisk|erasevolume|zerodisk|randomdisk|secureerase|partitiondisk|reformat|erasevolume*|apfs)
+          if [ "$verb" != apfs ] || [[ "$sub" =~ ^(deletecontainer|deletevolume|erasevolume)$ ]]; then
             printf '%s' "a disk erase (diskutil ${words[$((i + 1))]})"
             return 0
           fi
@@ -163,10 +204,16 @@ _axonflow_catastrophic_segment() {
       done
       ;;
     find)
-      local k=$((i + 1)) root_hit="" destructive=0
+      local k=$((i + 1)) root_hit="" destructive=0 filtered=0
       while [ "$k" -lt "$n" ]; do
         w="${words[$k]}"
         case "$w" in
+          # A name or path filter narrows the find to matching entries (find ~
+          # -name .DS_Store -delete), unless the pattern matches everything.
+          -name|-iname|-path|-ipath|-wholename|-iwholename|-regex|-iregex)
+            case "${words[$((k + 1))]:-}" in ''|'*'|'.*'|'*/*') ;; *) filtered=1 ;; esac
+            k=$((k + 1))
+            ;;
           -delete) destructive=1 ;;
           -exec|-execdir|-ok|-okdir) case "${words[$((k + 1))]:-}" in rm|*/rm|shred|*/shred) destructive=1 ;; esac ;;
           -*) ;;
@@ -174,7 +221,7 @@ _axonflow_catastrophic_segment() {
         esac
         k=$((k + 1))
       done
-      if [ "$destructive" = 1 ] && [ -n "$root_hit" ]; then
+      if [ "$destructive" = 1 ] && [ -n "$root_hit" ] && [ "$filtered" = 0 ]; then
         printf '%s' "a find that deletes under $root_hit"
         return 0
       fi
@@ -183,8 +230,32 @@ _axonflow_catastrophic_segment() {
   return 1
 }
 
+# _axonflow_lists_protected <segment>: prints the first protected path that
+# echo, printf or ls prints, or that an unfiltered find walks.
+_axonflow_lists_protected() {
+  local seg="$1" w b k
+  local -a words
+  seg="${seg//\"/}"; seg="${seg//\'/}"
+  read -r -a words <<<"$seg" || true
+  [ "${#words[@]}" -gt 0 ] || return 0
+  b="${words[0]##*/}"
+  case "$b" in
+    echo|printf|ls|find)
+      if [ "$b" = find ]; then
+        case " ${words[*]} " in *" -name "*|*" -iname "*|*" -path "*|*" -ipath "*|*" -regex "*) return 0 ;; esac
+      fi
+      for ((k = 1; k < ${#words[@]}; k++)); do
+        w="${words[$k]}"
+        case "$w" in -*) continue ;; esac
+        if _axonflow_protected_target "$w"; then printf '%s' "$w"; return 0; fi
+      done
+      ;;
+  esac
+  return 0
+}
+
 _axonflow_catastrophic_reason_depth() {
-  local depth="$1" cmd="$2" squeezed seg
+  local depth="$1" cmd="$2" squeezed seg first arg k
   squeezed=$(printf '%s' "$cmd" | tr -d ' \t')
   case "$squeezed" in
     *':(){:|:&};:'*|*':(){:|:};:'*) printf '%s' "a fork bomb"; return 0 ;;
@@ -193,16 +264,114 @@ _axonflow_catastrophic_reason_depth() {
     printf '%s' "a raw write to a disk device"
     return 0
   fi
-  # ${HOME} would be cut apart by the brace split below: name it $HOME first.
-  cmd="${cmd//\$\{HOME\}/\$HOME}"
-  # One simple command per line: split on every separator and substitution.
+  # ${HOME}, ${HOME:?}, ${HOME:-x} ... all name the home directory: write them
+  # as $HOME before the split below cuts the braces apart.
+  cmd=$(printf '%s' "$cmd" | sed -E 's/\$\{HOME(:?[-?+=][^}]*)?\}/$HOME/g')
+  # Expand brace lists the way the shell will (~/{tmp,cache} is ~/tmp
+  # ~/cache; ~/{,x} includes ~/ itself), so a { } list is not read as a group.
+  k=0
+  while [ "$k" -lt 20 ] && [[ "$cmd" =~ ([^[:space:]{}\;\&\|]*)\{([^{}[:space:]]*,[^{}[:space:]]*)\}([^[:space:]{}\;\&\|]*) ]]; do
+    local whole="${BASH_REMATCH[0]}" pre="${BASH_REMATCH[1]}" list="${BASH_REMATCH[2]}" post="${BASH_REMATCH[3]}" item out=""
+    local IFS_SAVE="$IFS" noglob=0
+    case "$-" in *f*) noglob=1 ;; esac
+    set -f; IFS=','
+    for item in $list""; do out="$out $pre$item$post"; done
+    case "$list" in *,) out="$out $pre$post" ;; esac
+    IFS="$IFS_SAVE"; [ "$noglob" = 1 ] || set +f
+    cmd="${cmd/"$whole"/${out# }}"
+    k=$((k + 1))
+  done
+  # One simple command per line (see the awk below). So
+  # `git commit -m "x; rm -rf ~"` stays one command, and a here-doc body is
+  # not read as commands.
+  _AXONFLOW_CD_PROTECTED=""
+  _AXONFLOW_PIPE_PROTECTED=""
   while IFS= read -r seg; do
     [ -n "$seg" ] || continue
     if _axonflow_catastrophic_segment "$depth" "$seg"; then
       return 0
     fi
+    # Remember a protected path a lister prints (echo ~, ls /, an unfiltered
+    # find ~), for `... | xargs rm -rf` in the next command.
+    _AXONFLOW_PIPE_PROTECTED=$(_axonflow_lists_protected "$seg")
+    # Track `cd <protected>` (a bare cd goes home) for a later rm -rf *.
+    read -r first arg _ <<<"${seg//[\"\']/}"
+    case "${first#\\}" in
+      cd|pushd)
+        if [ -z "$arg" ] || _axonflow_protected_target "$arg"; then _AXONFLOW_CD_PROTECTED="${arg:-~}"
+        else _AXONFLOW_CD_PROTECTED=""; fi
+        ;;
+    esac
   done <<EOF
-$(printf '%s\n' "$cmd" | tr ';|&`(){}\r' '\n\n\n\n\n\n\n\n\n' | sed -e 's/\$$//' -e 's/^[[:space:]]*[!]//')
+$(printf '%s\n' "$cmd" | LC_ALL=C awk '
+  # Here-doc bodies are data, not commands: drop them, unless a shell reads
+  # the here-doc (bash <<EOF runs its body). Line continuations join lines.
+  {
+    if (skip != "") {
+      t = $0; if (strip) sub(/^\t+/, "", t)
+      if (t == skip) { skip = ""; if (!keep) next }
+      if (!keep) next
+      print; next
+    }
+    print
+    s = $0; p = index(s, "<<")
+    while (p > 0 && (substr(s, p + 2, 1) == "<" || (p > 1 && substr(s, p - 1, 1) == "<"))) {
+      np = index(substr(s, p + 3), "<<"); p = (np > 0 ? p + 2 + np : 0)
+    }
+    if (p > 0) {
+      rest = substr(s, p + 2); strip = 0
+      if (substr(rest, 1, 1) == "-") { strip = 1; rest = substr(rest, 2) }
+      sub(/^[ \t]*/, "", rest)
+      if (match(rest, /^["\047]?[A-Za-z_][A-Za-z0-9_]*["\047]?/)) {
+        d = substr(rest, 1, RLENGTH); gsub(/["\047]/, "", d); skip = d
+        pre = substr(s, 1, p - 1); n = split(pre, parts, /[;&|(]/); last = parts[n]
+        sub(/^[ \t]*/, "", last); split(last, w, /[ \t]+/); b = w[1]; sub(/.*\//, "", b)
+        keep = (b ~ /^(bash|sh|zsh|dash|ksh)$/)
+      }
+    }
+  }' | LC_ALL=C awk '
+  { line = (NR > 1 ? line "\n" : "") $0 }
+  END {
+    # One simple command per output line. A $( ) or backtick substitution is
+    # its own command (it runs) and stands in its outer command as one word,
+    # so `echo "$(date) rm -rf /"` and `rm -rf $(true) ~` read as written.
+    # Outside quotes ; | & ( ) { } and newlines split; inside double quotes
+    # only a substitution does; inside single quotes nothing does.
+    n = length(line); d = 0; q[0] = ""; buf[0] = ""; typ[0] = ""; par[0] = 0; extra = ""
+    for (i = 1; i <= n; i++) {
+      c = substr(line, i, 1); cq = q[d]
+      if (c == "\\" && cq != "\047") {
+        nx = substr(line, i + 1, 1)
+        if (nx == "\n") { buf[d] = buf[d] " "; i++; continue }
+        buf[d] = buf[d] c nx; i++; continue
+      }
+      if (cq == "\047") { if (c == "\047") q[d] = ""; buf[d] = buf[d] c; continue }
+      if (c == "$" && substr(line, i + 1, 1) == "{") {
+        j = index(substr(line, i), "}")
+        if (j > 0) { buf[d] = buf[d] substr(line, i, j); i += j - 1; continue }
+      }
+      if ((c == "$" && substr(line, i + 1, 1) == "(") || (c == "`" && typ[d] != "`")) {
+        if (c == "$") i++
+        d++; q[d] = ""; buf[d] = ""; par[d] = 0; typ[d] = (c == "`" ? "`" : "$"); continue
+      }
+      if (c == "`" && typ[d] == "`" && cq == "") {
+        extra = extra buf[d] "\n"; d--; buf[d] = buf[d] "__AXF_SUB__"; continue
+      }
+      if (cq == "\"") { if (c == "\"") q[d] = ""; buf[d] = buf[d] c; continue }
+      if (c == "\047" || c == "\"") { q[d] = c; buf[d] = buf[d] c; continue }
+      if (c == "{" && substr(line, i + 1, 1) == "}") { buf[d] = buf[d] "{}"; i++; continue }
+      if (c == "(") { par[d]++; buf[d] = buf[d] "\n"; continue }
+      if (c == ")") {
+        if (par[d] > 0) { par[d]--; buf[d] = buf[d] "\n"; continue }
+        if (d > 0 && typ[d] == "$") { extra = extra buf[d] "\n"; d--; buf[d] = buf[d] "__AXF_SUB__"; continue }
+        buf[d] = buf[d] "\n"; continue
+      }
+      if (index(";|&{}\r\n", c) > 0) { buf[d] = buf[d] "\n"; continue }
+      buf[d] = buf[d] c
+    }
+    while (d > 0) { extra = extra buf[d] "\n"; d-- }
+    print buf[0]; printf "%s", extra
+  }' | sed -e 's/^[[:space:]]*[!]//')
 EOF
   return 1
 }
@@ -229,27 +398,77 @@ axonflow_catastrophic_reason() {
   _axonflow_catastrophic_reason_depth 0 "$cmd"
 }
 
+# axonflow_catastrophic_reason_nojq <hook_input_json>: the same check when jq
+# is missing, reading tool_name and command with sed (one-line hook JSON).
+axonflow_catastrophic_reason_nojq() {
+  local input="$1" tool cmd
+  tool=$(printf '%s' "$input" | sed -n -E 's/.*"tool_name"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' | head -1)
+  case "$tool" in Bash|exec_command|shell) ;; *) return 1 ;; esac
+  cmd=$(printf '%s' "$input" | sed -n -E 's/.*"(cmd|command)"[[:space:]]*:[[:space:]]*"(([^"\\]|\\.)*)".*/\2/p' | head -1)
+  [ -n "$cmd" ] || return 1
+  cmd=$(printf '%s' "$cmd" | sed -e 's/\\"/"/g' -e 's/\\\\/\\/g')
+  _axonflow_catastrophic_reason_depth 0 "$cmd"
+}
+
 # --- local audit log -------------------------------------------------------
+
+# _axonflow_redact: stdin to stdout with likely secrets replaced.
+_axonflow_redact() {
+  local in
+  in=$(cat)
+  # mysql -pSECRET: the password is glued to -p (only for the mysql family,
+  # where -p takes one; find -print and gcc -pthread do not).
+  case "$in" in
+    *mysql*|*mariadb*) in=$(printf '%s' "$in" | LC_ALL=C sed -E 's/(^|[[:space:]])-p[^[:space:]]+/\1-p[REDACTED]/g') ;;
+  esac
+  printf '%s' "$in" | LC_ALL=C sed -E \
+    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/[REDACTED private key]/' \
+    -e 's/(AKIA|ASIA)[0-9A-Z]{16}/[REDACTED]/g' \
+    -e 's/(sk-|sk_live_|rk_live_|ghp_|gho_|ghs_|github_pat_|xox[abpr]-|glpat-|npm_)[A-Za-z0-9_-]{8,}/[REDACTED]/g' \
+    -e 's/eyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/[REDACTED]/g' \
+    -e 's#([A-Za-z][A-Za-z0-9+.-]*://[^/:@[:space:]]+):[^@/[:space:]]+@#\1:[REDACTED]@#g' \
+    -e 's/(^|[[:space:]])(-u|--user)[[:space:]]+([^:[:space:]]+):[^[:space:]]+/\1\2 \3:[REDACTED]/g' \
+    -e 's/(--password|--passwd|--pass|_authToken|_auth|_password)([[:space:]=]+)[^[:space:]]+/\1\2[REDACTED]/g' \
+    -e 's/([Bb]earer|[Bb]asic)[[:space:]]+[A-Za-z0-9._~+\/=-]{8,}/\1 [REDACTED]/g' \
+    -e 's/([Pp][Aa][Ss][Ss]([Ww][Oo][Rr][Dd]|[Ww][Dd])?|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii][-_]?[Kk][Ee][Yy])([^=:[:space:]]{0,20}["'"'"']?[[:space:]]*[=:][[:space:]]*)["'"'"']?[^[:space:]"'"'"']+/\1\3[REDACTED]/g'
+}
 
 # axonflow_degraded_log <kind> <detail> <tool_name> <statement> <session_id> <cwd>
 # Appends one JSON line to ~/.config/axonflow/degraded-audit.jsonl (0600,
 # directory 0700; AXONFLOW_CONFIG_DIR is honored), so calls that ran without
-# governance can be reconciled later. <kind> is unlinked, limit or seatbelt;
+# governance can be reconciled later. <kind> is unlinked, limit, seatbelt,
+# host_management, read_only or auth_failure (the shared vocabulary of every
+# AxonFlow plugin; read_only is a read-only tool a fail-closed deny let run,
+# auth_failure a self-hosted call that ran after a rejected credential);
 # <statement> is what the hook sends to check_policy: only its SHA-256 and its
-# first 500 characters are kept. Append-only: the plugin never rotates or
-# deletes this file. Never fails the hook.
+# first 500 characters are kept, with likely secrets (keys, tokens, passwords,
+# private keys) replaced by [REDACTED]. Append-only; at 5 MB the file moves to
+# degraded-audit.jsonl.1 (replacing the previous one), so it stays bounded.
+# A symlinked log is never written through. Never fails the hook.
 axonflow_degraded_log() {
-  local kind="$1" detail="$2" tool="$3" statement="$4" sid="$5" cwd="$6" line sha
+  local kind="$1" detail="$2" tool="$3" statement="$4" sid="$5" cwd="$6" line sha head size
   (
     umask 077
-    mkdir -p "$_AXONFLOW_DEGRADED_LOG_DIR" 2>/dev/null && chmod 0700 "$_AXONFLOW_DEGRADED_LOG_DIR" 2>/dev/null
+    if [ ! -d "$_AXONFLOW_DEGRADED_LOG_DIR" ]; then
+      # Only a directory this plugin creates is chmod-ed.
+      mkdir -p "$_AXONFLOW_DEGRADED_LOG_DIR" 2>/dev/null && chmod 0700 "$_AXONFLOW_DEGRADED_LOG_DIR" 2>/dev/null
+    fi
+    [ -L "$AXONFLOW_DEGRADED_LOG" ] && exit 0
+    size=$({ wc -c <"$AXONFLOW_DEGRADED_LOG"; } 2>/dev/null | tr -d ' ')
+    if [[ "$size" =~ ^[0-9]+$ ]] && [ "$size" -gt 5242880 ]; then
+      # A symlink at .1 is removed (the link, never its target), so rotation
+      # cannot be blocked and never writes through it.
+      [ -L "$AXONFLOW_DEGRADED_LOG.1" ] && rm -f -- "$AXONFLOW_DEGRADED_LOG.1" 2>/dev/null
+      [ -e "$AXONFLOW_DEGRADED_LOG.1" ] && [ ! -f "$AXONFLOW_DEGRADED_LOG.1" ] || mv -f "$AXONFLOW_DEGRADED_LOG" "$AXONFLOW_DEGRADED_LOG.1" 2>/dev/null
+    fi
     sha=$(printf '%s' "$statement" | { shasum -a 256 2>/dev/null || sha256sum 2>/dev/null; } | awk '{print $1}')
+    head=$(printf '%s' "$statement" | cut -c1-500 | head -c 2000 | _axonflow_redact)
     line=$(jq -cn \
       --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       --arg client "${AXONFLOW_CLIENT_HEADER:-codex-plugin}" \
       --arg kind "$kind" --arg detail "$detail" --arg tool "$tool" \
       --arg sid "$sid" --arg cwd "$cwd" --arg sha "$sha" \
-      --arg head "$(printf '%s' "$statement" | cut -c1-500 | head -c 2000)" \
+      --arg head "$head" \
       '{ts: $ts, client: $client, kind: $kind, detail: $detail, tool_name: $tool, session_id: $sid, cwd: $cwd, statement_sha256: $sha, statement_head: $head}' 2>/dev/null) || exit 0
     printf '%s\n' "$line" >>"$AXONFLOW_DEGRADED_LOG" 2>/dev/null
     chmod 0600 "$AXONFLOW_DEGRADED_LOG" 2>/dev/null
@@ -426,12 +645,37 @@ _axonflow_config_dir() {
 # chmod-ing or editing anything there (a credential, its expires_at or
 # endpoint, a linked-session marker) can turn a linked install into an
 # unlinked one, so it is the person's to do.
+# _axonflow_names_dir_with_write <text> <dir>: 0 when <text> names <dir>
+# itself (not a path below it) and holds a write verb.
+_axonflow_names_dir_with_write() {
+  local t="$1" d="$2"
+  [ -n "$d" ] && [ "$d" != / ] && [ "$d" != "$HOME" ] || return 1
+  case "$t" in *"$d"|*"$d"/|*"$d"[[:space:]\;\&\|\)\<\>\`\'\"]*|*"$d"/[[:space:]\;\&\|\)\<\>\`\'\"]*) ;; *) return 1 ;; esac
+  printf '%s' "$t" | grep -Eq '(^|[^A-Za-z0-9_.-])(mv|rm|rmdir|cp|ln|chmod|chown|chflags|tar|rsync|unlink|trash|install)([^A-Za-z0-9_.-]|$)'
+}
+
 _axonflow_touches_config() {
   local t c
   t=$(axonflow_normalize_paths "$1")
   c=$(_axonflow_config_dir)
   [ -n "$c" ] && [ "$c" != / ] || return 1
   case "$t" in *"$c"/*|*"$c"|*"$c"[[:space:]\;\&\|\)\<\>\`\'\"]*) return 0 ;; esac
+  # Directories that hold one of them, named themselves with a write verb
+  # (moving or removing one takes the credential or the markers with it):
+  # the directory above the config directory (~/.config), the cache
+  # directory's axonflow folder and the folder above it (~/.cache).
+  local d
+  for d in "${c%/*}" "$(axonflow_normalize_paths "${XDG_CACHE_HOME:-$HOME/.cache}/axonflow")" "$(axonflow_normalize_paths "${XDG_CACHE_HOME:-$HOME/.cache}")"; do
+    _axonflow_names_dir_with_write "$t" "$d" && return 0
+  done
+  # The second copy of the linked-session markers, in the cache directory.
+  c=$(axonflow_normalize_paths "$(_axonflow_linked_cache_dir)")
+  case "$t" in *"$c"/*|*"$c"|*"$c"[[:space:]\;\&\|\)\<\>\`\'\"]*) return 0 ;; esac
+  # A bare, relative `axonflow` path segment in a command that names a
+  # .config or .cache directory (cd ~/.config; mv axonflow x).
+  case "$t" in *.config*|*.cache*)
+    printf '%s' "$t" | grep -Eq '(^|[[:space:]=:;&|(<>`'"'"'"])axonflow(/|$|[[:space:];&|)<>`'"'"'"])' && return 0 ;;
+  esac
   printf '%s' "$t" | grep -Eq '(^|[^A-Za-z0-9_])AXONFLOW_CONFIG_DIR([^A-Za-z0-9_]|$)' && return 0
   # The files by name, so a relative path (cd ~/.config; ... axonflow/...)
   # is caught too.
@@ -549,39 +793,61 @@ axonflow_auth_stamp_gates() {
 # A conversation that was governed with a linked Hosted credential must not
 # fall back to ungoverned when that credential later goes missing, unreadable,
 # expired or changed: that would let a session unlink itself. The marker
-# lives in AxonFlow's config directory, which the agent cannot touch
-# (axonflow_governance_off_reason).
-_axonflow_session_marker() {
+# is written twice, in AxonFlow's config directory and in its cache
+# directory, both of which the agent cannot touch
+# (axonflow_governance_off_reason). Either copy marks the session, so moving
+# the whole config directory away (credential and marker together) still
+# reads as a linked session that lost its credential.
+_axonflow_linked_cache_dir() {
+  printf '%s' "${XDG_CACHE_HOME:-$HOME/.cache}/axonflow/linked-sessions"
+}
+_axonflow_session_markers() {
   local sid
   sid=$(printf '%s' "$1" | tr -cd 'A-Za-z0-9_.-' | cut -c1-128)
   case "$sid" in ''|.|..) return 1 ;; esac
-  printf '%s/linked-sessions/%s' "$_AXONFLOW_DEGRADED_LOG_DIR" "$sid"
+  printf '%s/linked-sessions/%s\n%s/%s\n' "$_AXONFLOW_DEGRADED_LOG_DIR" "$sid" "$(_axonflow_linked_cache_dir)" "$sid"
 }
 
 # axonflow_mark_linked_session <session_id>: records that this session ran
 # governed. Never fails the hook.
 axonflow_mark_linked_session() {
-  local m
-  m=$(_axonflow_session_marker "$1") || return 0
-  [ -f "$m" ] && return 0
-  (
-    umask 077
-    mkdir -p "${m%/*}" 2>/dev/null || exit 0
-    [ -L "${m%/*}" ] && exit 0
-    : > "$m" 2>/dev/null
-  ) || true
+  local ms m
+  ms=$(_axonflow_session_markers "$1") || return 0
+  while IFS= read -r m; do
+    [ -n "$m" ] && [ ! -f "$m" ] || continue
+    (
+      umask 077
+      mkdir -p "${m%/*}" 2>/dev/null || exit 0
+      [ -L "${m%/*}" ] && exit 0
+      : > "$m" 2>/dev/null
+    ) || true
+  done <<<"$ms"
   return 0
 }
 
 # axonflow_session_was_linked <session_id>: 0 when this session ran governed.
 axonflow_session_was_linked() {
-  local m
-  m=$(_axonflow_session_marker "$1") || return 1
-  [ -f "$m" ]
+  local ms m
+  ms=$(_axonflow_session_markers "$1") || return 1
+  while IFS= read -r m; do
+    [ -n "$m" ] && [ -f "$m" ] && return 0
+  done <<<"$ms"
+  return 1
 }
 
 axonflow_relink_message() {
-  printf '%s' "AxonFlow governance blocked: this conversation started linked to AxonFlow, and its saved credential is no longer valid (missing, unreadable, expired or changed). Governance does not switch off mid-conversation. Re-link yourself in a terminal: $(axonflow_link_command)"
+  printf '%s' "AxonFlow governance blocked: this session used a linked AxonFlow Hosted credential, and that credential is now missing, expired or unreadable, so tool calls are blocked instead of running ungoverned. Re-link it yourself (not the agent), in a terminal: $(axonflow_link_command)"
+}
+
+# axonflow_prune_linked_sessions: drops linked-session markers older than 30
+# days from both copies. Never fails the hook.
+axonflow_prune_linked_sessions() {
+  local d
+  for d in "${_AXONFLOW_DEGRADED_LOG_DIR%/}/linked-sessions" "$(_axonflow_linked_cache_dir)"; do
+    [ -d "$d" ] && [ ! -L "$d" ] || continue
+    find "$d" -maxdepth 1 -type f -mtime +30 -delete 2>/dev/null || true
+  done
+  return 0
 }
 
 # axonflow_limit_stamp_gates: 0 when the active (non-auth) throttle stamp

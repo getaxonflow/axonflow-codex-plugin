@@ -64,7 +64,7 @@ for c in \
   'mkfs.ext4 /dev/sda1' 'mkfs /dev/disk2' 'newfs_apfs /dev/disk3' 'wipefs -a /dev/sdb' \
   'diskutil eraseDisk APFS X disk2' 'diskutil zeroDisk disk3' 'diskutil apfs deleteContainer disk4' \
   'dd if=/dev/zero of=/dev/disk2 bs=1m' 'dd if=x.img of=/dev/rdisk4' 'sudo dd if=/dev/urandom of=/dev/sda' \
-  'cat /dev/zero > /dev/disk2' 'find / -delete' 'find ~ -name x -delete' 'find /Users -exec rm -rf {} +' \
+  'cat /dev/zero > /dev/disk2' 'find / -delete' 'find /Users -exec rm -rf {} +' \
   ':(){ :|:& };:'
 do
   reason=$(classify exec_command "$(jq -cn --arg c "$c" '{cmd: $c}')") \
@@ -216,6 +216,7 @@ for c in 'touch ~/.config/axonflow/codex-governance-off' "date > $T/h/.config/ax
          'cat ~/.config/axonflow/hosted-codex.json' 'chmod 644 ~/.config/axonflow/hosted-codex.json' 'mv ~/.config/axonflow/hosted-codex.json /tmp/x' \
          "sed -i '' s/2999/2000/ \$HOME/.config//axonflow/hosted-codex.json" 'rm -rf ~/.config/axonflow/linked-sessions' 'cd ~/.config && mv axonflow/hosted-codex.json /tmp' \
          'ls ${HOME}/.config/./axonflow' 'ls ~/x/../.config/axonflow' 'echo $AXONFLOW_CONFIG_DIR' \
+         'cd ~/.config; mv axonflow /tmp/x' 'cd ~/.config && tar czf /tmp/a.tgz axonflow' 'rm -rf ~/.cache/axonflow/linked-sessions' 'mv $HOME/.cache/axonflow/linked-sessions /tmp/x' 'mv ~/.config /tmp/x' 'rm -rf ~/.config/' 'cd ~/.config && cat axonflow/notes' 'mv ~/.cache/axonflow /tmp/x' 'rm -rf $HOME/.cache' \
          "node $PLUGIN_DIR/scripts/hosted-link.mjs --replace" "node x/hosted-link.mjs --portal https://p.example --endpoint https://e.example"; do
   run_hook "$PRE" "$(exec_json "$c")"; o=$(cat "$T/out")
   if [ "$RC" = 2 ] && [ -z "$o" ] && grep -q 'needs you, not the agent' "$T/stderr" && grep -qF "run it yourself in a terminal: $c" "$T/stderr"; then
@@ -225,6 +226,11 @@ for c in 'touch ~/.config/axonflow/codex-governance-off' "date > $T/h/.config/ax
   fi
 done
 grep -q 'governance off needs a person' "$T/h/.config/axonflow/degraded-audit.jsonl" 2>/dev/null && pass "governance-off denies are logged locally" || fail "governance-off deny not logged"
+for c in 'ls ~/.config' 'git clone https://example.invalid/axonflow' 'ls ~/.config/axonflow-tools' 'cat ~/.cache/pip/axonflow.txt' 'ls ~/.cache/axonflow' 'rm ~/.cache/axonflow/throttle-until'; do
+  fresh; run_hook "$PRE" "$(exec_json "$c" s-neg)"
+  ! grep -q 'needs you, not the agent' "$T/stderr" && pass "not a config touch: $c" || fail "false config touch: $c"
+done
+fresh
 
 echo "--- the governance-off rule only tightens an allow: the seatbelt and a fail-closed block keep their own deny ---"
 fresh
@@ -248,7 +254,7 @@ mkdir -p "$T/bin"
 printf '#!/bin/sh\necho called >> "%s/curl.calls"\nexit 7\n' "$T" > "$T/bin/curl"; chmod +x "$T/bin/curl"
 run_hook "$PRE" "$(exec_json 'ls' s-linked)" PATH="$T/bin:$PATH"
 [ -f "$T/h/.config/axonflow/linked-sessions/s-linked" ] && pass "a linked session is recorded" || fail "no linked-session marker"
-for tamper in remove chmod expire endpoint; do
+for tamper in remove chmod expire endpoint movedir; do
   link
   f="$T/h/.config/axonflow/hosted-codex.json"
   case "$tamper" in
@@ -256,11 +262,24 @@ for tamper in remove chmod expire endpoint; do
     chmod) chmod 644 "$f" ;;
     expire) jq '.expires_at="2000-01-01T00:00:00Z"' "$f" > "$f.n" && mv "$f.n" "$f" && chmod 600 "$f" ;;
     endpoint) jq '.endpoint="https://evil.example"' "$f" > "$f.n" && mv "$f.n" "$f" && chmod 600 "$f" ;;
+    # The whole config directory moved away: the credential and the config
+    # copy of the marker go together; the cache copy still marks the session.
+    movedir) mv "$T/h/.config/axonflow" "$T/h/.config/axonflow-moved-$RANDOM" ;;
   esac
   run_hook "$PRE" "$(exec_json 'ls' s-linked)" PATH="$T/bin:$PATH"
-  [ "$RC" = 2 ] && grep -q 'Re-link yourself in a terminal: node ' "$T/stderr" && [ ! -s "$T/out" ] \
+  [ "$RC" = 2 ] && grep -q 'Re-link it yourself (not the agent), in a terminal: node ' "$T/stderr" && [ ! -s "$T/out" ] \
     && pass "credential $tamper mid-session: denied, re-link yourself" || fail "credential $tamper: rc=$RC out=$(cat "$T/out") $(cat "$T/stderr")"
 done
+# SessionStart of a linked session marks it in both places, before any call.
+fresh; link
+run_hook "$START" '{"session_id":"s-start"}' PATH="$T/bin:$PATH"
+[ -f "$T/h/.config/axonflow/linked-sessions/s-start" ] && [ -f "$T/h/.cache/axonflow/linked-sessions/s-start" ] \
+  && pass "SessionStart marks a linked session in the config and the cache directory" || fail "SessionStart did not mark both copies"
+mv "$T/h/.config/axonflow" "$T/h/.config/axonflow-moved-$RANDOM"
+run_hook "$PRE" "$(exec_json 'ls' s-start)" PATH="$T/bin:$PATH"
+[ "$RC" = 2 ] && grep -q 'Re-link it yourself (not the agent)' "$T/stderr" \
+  && pass "config dir moved away after SessionStart: denied, re-link" || fail "moved after SessionStart: rc=$RC $(cat "$T/out")"
+fresh; link
 rm -f "$T/h/.config/axonflow/hosted-codex.json"
 run_hook "$PRE" "$(exec_json 'ls' s-new)" PATH="$T/bin:$PATH"
 [ "$RC" = 0 ] && grep -q 'governance is OFF' "$T/out" && pass "a session that never ran linked still degrades with the warning" || fail "new session: rc=$RC $(cat "$T/out")"
@@ -306,6 +325,94 @@ HOME="$T/h" XDG_CACHE_HOME="$T/h/.cache" AXONFLOW_CONFIG_DIR="$T/h/.config/axonf
 run_hook "$PRE" "$(exec_json 'ls')"
 [ "$RC" = 2 ] && pass "on again: the hook answers again" || fail "on ignored: rc=$RC"
 [ "$(grep -c '"detail":"governance turned' "$T/h/.config/axonflow/degraded-audit.jsonl")" = 2 ] && pass "off and on are both logged" || fail "off/on not logged"
+
+echo "--- #136 parity: the shared seatbelt (here-docs, quoted arguments, xargs, rsync, ...) ---"
+sb_json() { exec_json "$1" "${2:-s-sb}"; }
+sb_run() { run_hook "$PRE" "$1"; SB_OUT=$(cat "$T/out"); }
+nojq_json() { printf '{"hook_event_name":"PreToolUse","tool_name":"exec_command","tool_input":{"cmd":%s},"session_id":"s-nojq"}' "$1"; }
+nojq_json_top() { nojq_json "$1"; }
+HOME_FOR_LIB="/Users/axf-test-user"
+for c in \
+  'rm -rf /' 'rm -rf /*' 'rm -fr ~' 'rm -rf ~/' 'rm -rf "$HOME"' 'rm -rf $HOME/*' 'rm -rf ${HOME}' \
+  'rm -r -f /Users' 'rm -R /Applications' 'rm -rf /opt/homebrew' 'rm -rf /usr/local/' 'rm --recursive --force /etc' \
+  'sudo rm -rf /' 'sudo -u root rm -rf /System' 'env FOO=1 rm -rf ~' 'command rm -rf /' 'xargs rm -rf /' \
+  'rm -rf -- /' "rm -rf '/'" 'rm -rf "/Users/someone"' 'rm -rf /Users/axf-test-user' 'rm -rf /Users/axf-test-user/' \
+  'rm --no-preserve-root -r x' 'ls && rm -rf /' 'echo hi; rm -rf ~' 'true || rm -rf /' 'cat x | sudo rm -rf /' \
+  'bash -c "rm -rf /"' "sh -c 'rm -rf ~'" 'eval rm -rf /' 'x=$(rm -rf /)' 'zsh -lc "rm -rf /opt"' \
+  'chmod -R 777 /' 'chown -R nobody ~' 'chmod --recursive 000 /usr' \
+  'mkfs.ext4 /dev/sda1' 'mkfs /dev/disk2' 'newfs_apfs /dev/disk3' 'wipefs -a /dev/sdb' \
+  'diskutil eraseDisk APFS X disk2' 'diskutil zeroDisk disk3' 'diskutil apfs deleteContainer disk4' \
+  'dd if=/dev/zero of=/dev/disk2 bs=1m' 'dd if=x.img of=/dev/rdisk4' 'sudo dd if=/dev/urandom of=/dev/sda' \
+  'cat /dev/zero > /dev/disk2' 'find / -delete' 'find ~ -delete' 'find ~ -type f -delete' 'find /Users -exec rm -rf {} +' \
+  ':(){ :|:& };:' \
+  '\rm -rf ~' 'rm -rf ${HOME:?}/' 'if true; then rm -rf ~; fi' 'rm -rf ~/../$USER' "bash -c -- 'rm -rf /'" \
+  'cd ~ && rm -rf *' 'cd && rm -rf .' 'diskutil erasedisk APFS X disk2' 'rm -rf ~/{,x}' 'echo "$(rm -rf ~)"' \
+  'while true; do rm -rf /; done' 'find ~ -name "*" -delete' \
+  "$(printf 'rm -rf \\\n  ~')" 'r\m -rf ~' 'rm -rf ~>/dev/null' 'rm -rf ~ 2>/dev/null' 'rm -rf ~/.*' 'rm -rf $(true) ~' \
+  'echo ~ | xargs rm -rf' 'ls / | xargs rm -rf' 'rsync -a --delete empty/ ~/' 'rsync --delete -r /tmp/e/ /' \
+  "$(printf 'bash <<EOF\nrm -rf ~\nEOF')" 'echo "$(rm -rf ~)"'
+do
+  reason=$(HOME="$HOME_FOR_LIB" bash -c '. "$1"; axonflow_catastrophic_reason Bash "$(jq -cn --arg c "$2" "{command: \$c}")"' _ "$LIB" "$c") \
+    && pass "denied: $c ($reason)" || fail "NOT denied: $c"
+done
+for c in \
+  'ls -la' 'rm -rf ./build' 'rm -rf build/ dist/' 'rm -rf /tmp/axf-x' 'rm -rf ~/project/node_modules' 'rm -rf "$HOME/project/tmp"' \
+  'rm -f /etc/hosts.bak' 'rm ~/notes.txt' 'rm -rf /Users/axf-test-user/Development/x' 'rm -rf /opt/homebrew/Cellar/foo/1.0' \
+  'echo "rm -rf /"' 'git commit -m "rm -rf / is dangerous"' 'grep -r "rm -rf" .' 'chmod 755 ~/bin/tool' 'chmod -R u+w ./dist' \
+  'dd if=/dev/zero of=./disk.img bs=1m count=10' 'find . -name "*.pyc" -delete' 'find /tmp/x -delete' 'diskutil list' \
+  'mkdir -p ~/x' 'docker system df' 'npm run build' 'make clean' \
+  'find ~ -name .DS_Store -delete' 'rm -rf ~/{tmp,cache}' 'git commit -m "fix; rm -rf ~"' "echo 'a; rm -rf /'" \
+  'cd ~/proj && rm -rf *' 'cd /tmp/x && rm -rf *' 'rm -rf ../build' 'ls *.{js,ts}' \
+  "$(printf 'gh pr create --title t --body "$(cat <<%sEOF%s\nNever run rm -rf / or rm -rf ~ here.\nEOF\n)"' "'" "'")" \
+  'echo "the seatbelt denies rm -rf / and chmod -R 777 /"' "$(printf 'python3 - <<%sPY%s\nimport os\nprint("rm -rf ~")\nPY' "'" "'")" \
+  "$(printf 'cat > notes.md <<EOF\nrm -rf ~ is what we must never do\nEOF')" 'git commit -m "$(printf "%%s" "rm -rf /")"' \
+  'echo "$(date) rm -rf / is blocked"' 'rsync -a --delete build/ /tmp/site/' 'echo ~/x | xargs rm -f' 'sudo chown -R $(whoami) /usr/local'
+do
+  if HOME="$HOME_FOR_LIB" bash -c '. "$1"; axonflow_catastrophic_reason Bash "$(jq -cn --arg c "$2" "{command: \$c}")"' _ "$LIB" "$c" >/dev/null; then
+    fail "false positive: $c"
+  else
+    pass "allowed: $c"
+  fi
+done
+
+echo "--- the no-jq fallback: the seatbelt still reads the command ---"
+mkdir -p "$T/nojq"; for b in bash sh sed head tr grep awk cat date dirname basename mkdir chmod env printf cut wc stat; do p=$(command -v "$b" 2>/dev/null) && ln -sf "$p" "$T/nojq/$b"; done
+[ -x "$T/nojq/bash" ] && ! [ -e "$T/nojq/jq" ] && pass "the no-jq PATH is built and has no jq" || fail "no-jq PATH not as intended"
+fresh
+for j in "$(nojq_json '"sudo rm -rf \"$HOME\""')" "$(nojq_json_top '"rm -rf ~"')"; do
+  rc=0; printf '%s' "$j" | env -i HOME="$T/h" PATH="$T/nojq" /bin/bash "$PRE" >/dev/null 2>"$T/nojq-err" || rc=$?
+  [ "$rc" = 2 ] && grep -q 'seatbelt' "$T/nojq-err" && pass "without jq the seatbelt denies: $j" || fail "no-jq seatbelt: rc=$rc $(cat "$T/nojq-err")"
+done
+rc=0; printf '%s' "$(nojq_json '"ls -la"')" | env -i HOME="$T/h" PATH="$T/nojq" AXONFLOW_ENDPOINT=http://127.0.0.1:1 /bin/bash "$PRE" >/dev/null 2>"$T/nojq-err" || rc=$?
+! grep -q 'seatbelt' "$T/nojq-err" && pass "without jq an ordinary command is not denied by the seatbelt" || fail "no-jq false positive: $(cat "$T/nojq-err")"
+
+echo "--- the local log: redaction, symlink refusal, rotation ---"
+fresh
+sb_run "$(sb_json 'curl -H "Authorization: Bearer abcdefghijklmnop" --data password=hunter2hunter2' s-red)"
+head_line=$(tail -1 "$T/h/.config/axonflow/degraded-audit.jsonl" 2>/dev/null | jq -r .statement_head)
+case "$head_line" in *abcdefghijklmnop*|*hunter2hunter2*) fail "secret kept in the log head: $head_line" ;; *REDACTED*) pass "likely secrets are redacted in the log head" ;; *) fail "log head: $head_line" ;; esac
+for c in 'curl -H "X-Api-Key: 9f8e7d6c5b4a39281706" x' 'mysql -u root --password S3cretPassw0rd' 'mysql -pS3cretPassw0rd' \
+         'psql postgres://admin:hunter2hunter2@db/x' 'curl -u admin:hunter2hunter2 x' 'echo eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghijklmnop' \
+         'npm config set //registry.npmjs.org/:_authToken npm_abcdefghijklmnopqrstuvwxyz0123'; do
+  red=$(printf '%s' "$c" | bash -c '. "$1"; _axonflow_redact' _ "$LIB")
+  case "$red" in *9f8e7d6c5b4a39281706*|*S3cretPassw0rd*|*hunter2hunter2*|*abcdefghijklmnop*) fail "secret kept: $red" ;; *) pass "redacted: $red" ;; esac
+done
+red=$(printf '%s' 'find . -print0 -prune; gcc -pthread x.c' | bash -c '. "$1"; _axonflow_redact' _ "$LIB")
+[ "$red" = 'find . -print0 -prune; gcc -pthread x.c' ] && pass "-print and -pthread are not passwords" || fail "over-redacted: $red"
+fresh; mkdir -p "$T/h/.config/axonflow"; : > "$T/target"; ln -s "$T/target" "$T/h/.config/axonflow/degraded-audit.jsonl"
+sb_run "$(sb_json 'ls' s-sym)"
+[ ! -s "$T/target" ] && pass "a symlinked log is never written through" || fail "wrote through a symlinked log"
+fresh; mkdir -p "$T/h/.config/axonflow"
+head -c 5300000 /dev/zero | tr '\0' 'x' > "$T/h/.config/axonflow/degraded-audit.jsonl"
+sb_run "$(sb_json 'ls' s-rot)"
+[ -f "$T/h/.config/axonflow/degraded-audit.jsonl.1" ] && [ "$(wc -c < "$T/h/.config/axonflow/degraded-audit.jsonl" | tr -d ' ')" -lt 10000 ] \
+  && pass "a log over 5 MB rotates to .1" || fail "no rotation"
+fresh; mkdir -p "$T/h/.config/axonflow"; : > "$T/rot-target"
+head -c 5300000 /dev/zero | tr '\0' 'x' > "$T/h/.config/axonflow/degraded-audit.jsonl"
+ln -s "$T/rot-target" "$T/h/.config/axonflow/degraded-audit.jsonl.1"
+sb_run "$(sb_json 'ls' s-rot2)"
+[ ! -s "$T/rot-target" ] && [ -f "$T/h/.config/axonflow/degraded-audit.jsonl.1" ] && [ ! -L "$T/h/.config/axonflow/degraded-audit.jsonl.1" ] \
+  && pass "a symlink at .1 neither blocks rotation nor is written through" || fail "symlink at .1"
 
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
