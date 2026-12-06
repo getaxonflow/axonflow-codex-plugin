@@ -1,6 +1,17 @@
 {
   "description": "AxonFlow governance hooks — automatic policy enforcement for tool calls. Copy this file to ~/.codex/hooks.json and update script paths to your clone location, or use as a template.",
   "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./scripts/session-start.sh",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash|exec_command|shell",

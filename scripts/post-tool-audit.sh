@@ -13,6 +13,18 @@ if ! command -v jq &>/dev/null || ! command -v curl &>/dev/null; then
   exit 0
 fi
 
+# Read the hook input once. The off switch (scripts/axonflow-off.sh off) stands
+# this hook down at once, even in a session that loaded it before the switch
+# was set (scripts/lib/degraded-mode.sh).
+INPUT=$(cat)
+if [ -f "$(dirname "$0")/lib/degraded-mode.sh" ]; then
+  # shellcheck disable=SC1091
+  . "$(dirname "$0")/lib/degraded-mode.sh"
+  if axonflow_governance_off; then
+    exit 0
+  fi
+fi
+
 # Endpoint resolution per ADR-048: default to AxonFlow Community SaaS only when
 # the user has not set explicit config. Mirrors pre-tool-check.sh exactly so the
 # two hooks always agree on which AxonFlow they're talking to.
@@ -20,6 +32,12 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [ -z "${AXONFLOW_ENDPOINT:-}" ] && [ -z "${AXONFLOW_AUTH:-}" ]; then
   ENDPOINT="https://try.getaxonflow.com"
   AXONFLOW_MODE="community-saas"
+  # Test-harness override, the same as pre-tool-check.sh's: a Hosted-mode test
+  # of this hook talks to a local mock, never the production Agent.
+  # Production code paths leave AXONFLOW_HARNESS unset.
+  if [ "${AXONFLOW_HARNESS:-}" = "1" ] && [ -n "${AXONFLOW_HARNESS_AGENT_ENDPOINT:-}" ]; then
+    ENDPOINT="$AXONFLOW_HARNESS_AGENT_ENDPOINT"
+  fi
 else
   ENDPOINT="${AXONFLOW_ENDPOINT:-http://localhost:8080}"
   AXONFLOW_MODE="self-hosted"
@@ -57,17 +75,22 @@ axonflow_post_alert() {
   exit 0
 }
 
-# When a recent governed call landed on a Free-tier cap, the throttle file
-# tells us to stop sending traffic until the deadline. While a hosted
-# Free-tier limit holds, the output cannot be checked, so the model is told
-# not to use it (ruled 2026-09-14; reversible here). The 401 pause
-# (auth_failure) still stays silent.
-if axonflow_throttle_active; then
-  if [ "$(axonflow_throttle_reason)" != "auth_failure" ]; then
-    axonflow_post_alert "$AXONFLOW_LIMIT_POST_ALERT"
-  fi
+# The throttle stamp never skips the output scan: it is a file the agent can
+# write. Only the 401 cooldown stays silent here (the PreToolUse hook already
+# blocks every call while it holds, so there is no output to scan).
+if axonflow_throttle_active && [ "$(axonflow_throttle_reason)" = "auth_failure" ]; then
   exit 0
 fi
+
+# A limit answer to the output scan: on Hosted the call runs degraded, so no
+# "do not use the output" alert (operator ruling 2026-12-06); a self-hosted
+# operator's own limit keeps the alert.
+axonflow_post_limit() {
+  if [ "$AXONFLOW_MODE" = "community-saas" ]; then
+    exit 0
+  fi
+  axonflow_post_alert "GOVERNANCE ALERT: AxonFlow could not check this tool output (the AxonFlow agent reported a limit). Do not use or reference the output in your response until it can be checked."
+}
 
 AUTH_HEADER=()
 if [ -n "$AUTH" ]; then
@@ -101,9 +124,6 @@ resolve_user_token
 if [ -n "${AXONFLOW_USER_TOKEN:-}" ]; then
   AUTH_HEADER+=(-H "X-User-Token: ${AXONFLOW_USER_TOKEN}")
 fi
-
-# Read hook input from stdin
-INPUT=$(cat)
 
 TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null || echo "")
 TOOL_INPUT=$(echo "$INPUT" | jq -c '.tool_input // {}' 2>/dev/null || echo "{}")
@@ -208,10 +228,13 @@ if [ -n "$OUTPUT_TEXT" ] && [ "$OUTPUT_TEXT" != "null" ]; then
         }
       }')" 2>/dev/null) || SCAN_HTTP=""
 
-  # Hosted limits: stamp throttle + show the upgrade prompt on envelope
-  # responses, and tell the model the output could not be checked.
+  # A limit answer means the output could not be scanned: degraded, not an
+  # alert (the stamp now keeps the next calls off the network).
   if axonflow_handle_envelope_response "$SCAN_HTTP" "$SCAN_BODY" "$SCAN_HEADERS"; then
-    axonflow_post_alert "$AXONFLOW_LIMIT_POST_ALERT"
+    axonflow_post_limit
+  fi
+  if [ "$SCAN_HTTP" = "402" ] && [ "$AXONFLOW_MODE" = "community-saas" ]; then
+    exit 0
   fi
   # axonflow-enterprise#2275: stamp a 5-minute throttle on HTTP 401 so a
   # tight retry loop can't keep firing the same auth-failing scan request.
@@ -229,13 +252,13 @@ if [ -n "$OUTPUT_TEXT" ] && [ "$OUTPUT_TEXT" != "null" ]; then
     fi
     if [ -n "$SCAN_RESULT" ]; then
       # A result flagged isError, or one without a boolean `allowed`, is not a
-      # decision (ruled 2026-09-14). The Free-tier cap answers this way with its
-      # upgrade envelope as the text: the handler still shows the prompt.
+      # decision (ruled 2026-09-14). A Hosted limit answers this way with its
+      # envelope as the text: that one is degraded, not an alert.
       SCAN_IS_ERROR=$(echo "$SCAN_RESPONSE" | jq -r 'if .result.isError == true then "true" else "false" end' 2>/dev/null || echo "false")
       SCAN_HAS_DECISION=$(echo "$SCAN_RESULT" | jq -r 'if (.allowed | type) == "boolean" then "true" else "false" end' 2>/dev/null || echo "false")
       if [ "$SCAN_IS_ERROR" = "true" ] || [ "$SCAN_HAS_DECISION" != "true" ]; then
         if axonflow_handle_envelope_text "$SCAN_RESULT"; then
-          axonflow_post_alert "$AXONFLOW_LIMIT_POST_ALERT"
+          axonflow_post_limit
         fi
         SCAN_ERROR=$(echo "$SCAN_RESULT" | jq -r '.error // empty' 2>/dev/null || echo "")
         axonflow_post_alert "GOVERNANCE ALERT: AxonFlow could not check this tool output (${SCAN_ERROR:-the AxonFlow agent returned no decision}). Do not use or reference the output in your response until it can be checked."

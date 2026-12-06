@@ -173,7 +173,7 @@ The recommended self-hosted path is covered in [Install Step 1](#step-1-install-
 
 ### Community SaaS — for early exploration only
 
-With neither `AXONFLOW_ENDPOINT` nor `AXONFLOW_AUTH` configured, the plugin targets `try.getaxonflow.com`. An unlinked first run blocks governed tools and points you to verified Hosted signup. It does not call anonymous `/api/v1/register`.
+With neither `AXONFLOW_ENDPOINT` nor `AXONFLOW_AUTH` configured, the plugin targets `try.getaxonflow.com`. An unlinked first run does not block: governance is off, each tool call runs with a warning that names Hosted signup and the link command, and is logged locally (see [When governance is degraded](#when-governance-is-degraded-not-linked-or-over-a-hosted-limit)). It does not call anonymous `/api/v1/register`.
 
 To link this installation:
 
@@ -356,6 +356,8 @@ export AXONFLOW_USER_TOKEN=<token minted by your org admin>
 - AxonFlow auth/config error → fail-closed (exit 2), tool call blocked until config is fixed
 - Per-user token rejected by the platform (HTTP 401) → fail-closed (exit 2) while the token is configured — see below
 - PostToolUse failures → never block (audit and PII scan are best-effort)
+- Hosted, not linked, over a request limit (any 429 or limit envelope), or no active plan (402) → the call runs degraded, warned and logged locally (see [When governance is degraded](#when-governance-is-degraded-not-linked-or-over-a-hosted-limit)). A self-hosted endpoint's limits still block.
+- Every remaining block names the command that turns AxonFlow off, for you to run in your own terminal.
 
 ### Per-user authorization token (`AXONFLOW_USER_TOKEN`)
 
@@ -529,22 +531,42 @@ Beyond the hook surface, the agent's MCP server exposes **15 tools** Codex can c
 | `axonflow_create_tenant_policy` | Visible + Free-tier active-policy limit | Higher active-policy limit |
 | `axonflow_get_cost_estimate` | Filtered out of `tools/list` — a Hosted Starter feature | Visible + callable |
 
-These tool results come from the AxonFlow server the plugin is connected to: Codex calls the server's MCP endpoint directly, and the plugin's hooks never see the results. So when a Free-tier cap is hit on one of these tools, Codex shows the limit envelope as the server returns it. The plugin's bundled skills tell the agent to state the limit facts (which limit, its numbers, when it resets), point at [getaxonflow.com/pricing](https://getaxonflow.com/pricing/), and never relay the server's wording or links. The hook-side prompt is described in [Free-tier limits and upgrade prompts](#free-tier-limits-and-upgrade-prompts) below.
+These tool results come from the AxonFlow server the plugin is connected to: Codex calls the server's MCP endpoint directly, and the plugin's hooks never see the results. So when a Free-tier cap is hit on one of these tools, Codex shows the limit envelope as the server returns it. The plugin's bundled skills tell the agent to state the limit facts (which limit, its numbers, when it resets), point at [getaxonflow.com/pricing](https://getaxonflow.com/pricing/), and never relay the server's wording or links. The hook-side prompt is described in [Limits and upgrade prompts](#limits-and-upgrade-prompts) below.
 
 See [Session Overrides](https://docs.getaxonflow.com/docs/governance/overrides/).
 
 ---
 
-## Free-tier limits and upgrade prompts
+## Limits and upgrade prompts
 
-When the plugin's hooks hit a Free-tier cap (daily governed events, active custom policies, HITL approvals per rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints its own limit notice to stderr, plus, when the envelope names Hosted Starter, a link to the public pricing page (never the envelope's own links) — visible in Codex's hook log:
+When the plugin's hooks hit a plan limit (daily or monthly governed events, active custom policies, HITL approvals per rolling 7 days, or a Hosted Starter feature), the agent returns a structured upgrade envelope. The plugin parses it and prints its own limit notice to stderr, plus, when the envelope names Hosted Starter, a link to the public pricing page (never the envelope's own links) — visible in Codex's hook log:
 
 ```
-[AxonFlow] Free-tier limit reached on AxonFlow; governed tool calls pause until it resets. It resets at 2026-12-01T00:00:00Z.
+[AxonFlow] AxonFlow limit reached (daily_quota); on Hosted, governed tool calls run without governance, with a warning, until it resets. It resets at 2026-12-01T00:00:00Z.
 [AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)
 ```
 
-The plugin also stamps a local back-off file from the response's `Retry-After` header so subsequent governed calls fall through immediately (no thundering herd against the agent) until the cap clears. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
+The plugin also stamps a local file from the response's `Retry-After` header. It is used only to word the warning (when the limit resets); it never lets a call skip its check, because it is a file the agent could write. The upgrade nudge is shown at most once per UTC day so it doesn't spam every hook.
+
+### When governance is degraded: not linked, or over a Hosted limit
+
+AxonFlow never bricks a session. On Hosted, in three cases the hook lets a shell command run unchecked instead of blocking it:
+
+- **Not linked.** No linked Hosted credential (missing, expired or unreadable). Nothing is sent to AxonFlow.
+- **Over a request limit.** Any 429 (the monthly governed-event allowance, a daily quota, a per-minute limit) or a recognised limit envelope. Every call still asks AxonFlow, so governance resumes by itself when the limit resets.
+- **No active plan.** HTTP 402. The warning names the Hosted Portal. Degraded calls get no governance, not the paid product.
+
+While degraded:
+
+- A warning names the cause and the fix: in full on the first call of a session, then a short reminder every 20th call (`AXONFLOW_DEGRADED_REMINDER_EVERY` changes the interval). The PostToolUse hook does not tell the model to discard the output.
+- Every call is logged locally to `$AXONFLOW_CONFIG_DIR/degraded-audit.jsonl` (default `~/.config/axonflow/degraded-audit.jsonl`; file mode `0600`, directory `0700`). One JSON line per call: `ts`, `client`, `kind` (`unlinked`, `limit`, `seatbelt` or `host_management`), `detail`, `tool_name`, `session_id`, `cwd`, `statement_sha256` and `statement_head` (the first 500 characters of the command). The plugin only appends to this file.
+- **The local seatbelt stays on**, in every mode, with no network: a recursive `rm` of `/`, a top-level system directory or the home directory, `rm --no-preserve-root`, a recursive `chmod`/`chown` of `/` or the home directory, `mkfs`, `newfs`, `wipefs`, `diskutil` erase commands, `dd` or a redirect onto a disk device, `find / -delete` and the fork bomb, also inside `sudo`, `env`, `xargs`, `bash -c`, `eval` and `$(...)`.
+
+**Turning AxonFlow off is yours to do, not the agent's.** Codex has no command that disables a plugin, so the plugin has a switch: `bash <plugin>/scripts/axonflow-off.sh off|on|status`. Both hooks read it on every call, so a running session honours it at once. Run `off` in your own terminal. When the agent tries to run it, or to write the switch file, uninstall the plugin, `codex plugin remove` or `codex mcp remove` AxonFlow, edit `~/.codex/hooks.json`, `~/.codex/config.toml` or the plugin's files, or re-link with `--replace`, `--endpoint` or `--portal`, the hook blocks the command and shows you the exact command to run. (Codex 0.174 hooks cannot ask for approval: `permissionDecision: "ask"` is refused.)
+
+A short allow-list runs with no policy check, so a session can see the plugin's state or link it: `codex plugin list`, `codex mcp list`, `axonflow-off.sh on` and `axonflow-off.sh status` at the plugin's exact path, and `node <plugin>/scripts/hosted-link.mjs` with no argument or with `--help`. The match is exact: any other argument, path, separator or substitution goes to the policy check.
+
+Codex's hooks see shell tools only (`Bash`, `exec_command`, `shell`). Codex's own file-editing tool is not hooked, so it is not checked, degraded or not.
 
 ---
 

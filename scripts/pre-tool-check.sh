@@ -12,6 +12,54 @@
 #
 # Hosted fails closed when the Agent cannot return a usable decision.
 # Self-hosted keeps its historical fail-open behavior for transport/server faults.
+# Unlinked, or over a Hosted request limit, the call runs DEGRADED: it is
+# allowed with a visible warning ({"systemMessage": ...}, exit 0) and logged
+# locally (operator ruling 2026-12-06; scripts/lib/degraded-mode.sh).
+
+# Read the hook input once, before anything can answer.
+INPUT=$(cat)
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# Recovery and the local seatbelt run first, in every mode, with no network:
+#   - the off switch (scripts/axonflow-off.sh off) stands the hooks down at
+#     once, even in a session that loaded them before it was set;
+#   - an exact allow-list (`codex plugin list`, `codex mcp list`, the off
+#     switch's on/status, the link script with no argument) is never checked;
+#   - a command that would turn governance off (the off switch, uninstall,
+#     `codex plugin|mcp remove`, hook or plugin file edits, a re-link) is
+#     denied with the command for the person to run: Codex 0.174 refuses
+#     permissionDecision "ask" from this hook, and the agent never switches
+#     its own governance off;
+#   - a catastrophic command (recursive rm of / or the home directory, a disk
+#     format, ...) is blocked with no server: a seatbelt, not policy.
+if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ]; then
+  # shellcheck disable=SC1091
+  . "${SCRIPT_DIR}/lib/degraded-mode.sh"
+  if axonflow_governance_off; then
+    exit 0
+  fi
+  TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
+  TOOL_INPUT=$(printf '%s' "$INPUT" | jq -c '.tool_input // {}' 2>/dev/null)
+  HOOK_CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
+  HOOK_SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null | tr -d '\r\n')
+  if axonflow_host_management_command "$TOOL_NAME" "$TOOL_INPUT"; then
+    # Recorded locally: an agent can run this too, so it stays auditable.
+    axonflow_degraded_log host_management "allow-listed plugin management command, not checked" "$TOOL_NAME" "$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")" "$HOOK_SESSION_ID" "$HOOK_CWD"
+    exit 0
+  fi
+  if OFF_REASON=$(axonflow_governance_off_reason "$TOOL_NAME" "$TOOL_INPUT"); then
+    axonflow_degraded_log seatbelt "governance off needs a person: $OFF_REASON" "$TOOL_NAME" "$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")" "$HOOK_SESSION_ID" "$HOOK_CWD"
+    axonflow_governance_off_deny "$OFF_REASON" >&2
+    echo >&2
+    exit 2
+  fi
+  if SEATBELT_RULE=$(axonflow_catastrophic_reason "$TOOL_NAME" "$TOOL_INPUT"); then
+    axonflow_degraded_log seatbelt "$SEATBELT_RULE" "$TOOL_NAME" "$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")" "$HOOK_SESSION_ID" "$HOOK_CWD"
+    axonflow_seatbelt_reason "$SEATBELT_RULE" >&2
+    echo >&2
+    exit 2
+  fi
+fi
 
 # Recognize equivalent Hosted origins before dependency checks or mode selection.
 # A malformed URL on the Hosted hostname must not take the self-hosted fail-open
@@ -74,7 +122,6 @@ fi
 # Endpoint resolution per ADR-048: default to AxonFlow Community SaaS only when
 # the user has not set explicit config. Equivalent Hosted URL spellings are
 # canonicalized above; self-hosted configuration is honored untouched.
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 if [ -z "${AXONFLOW_ENDPOINT:-}" ] && [ -z "${AXONFLOW_AUTH:-}" ]; then
   ENDPOINT="https://try.getaxonflow.com"
   AXONFLOW_MODE="community-saas"
@@ -105,10 +152,6 @@ echo "[AxonFlow] Connected to AxonFlow at ${ENDPOINT} (mode=${AXONFLOW_MODE})" >
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/community-saas-bootstrap.sh"
 AUTH="${AXONFLOW_AUTH:-}"
-if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -z "$AUTH" ]; then
-  echo "[AxonFlow] Governance blocked: open https://portal.try.getaxonflow.com/hosted/start, run scripts/hosted-link.mjs, approve the code, then restart Codex." >&2
-  exit 2
-fi
 
 # ADR-050 §4: every governed request to the agent carries X-Axonflow-Client
 # so the agent can derive request scope (plugin) and validate it against the
@@ -123,11 +166,56 @@ fi
 . "${SCRIPT_DIR}/upgrade-prompt.sh"
 
 # Block the tool call with the reason on stderr and stop (exit 2 is the
-# hook's block).
+# hook's block). Every such block names the command that turns AxonFlow off,
+# for the person to run in their own terminal (a running session honors it
+# at once), so a block is always recoverable.
 axonflow_pre_deny() {
-  echo "$1" >&2
+  local hint=""
+  if [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ]; then
+    hint=$(axonflow_recovery_hint)
+  fi
+  echo "$1$hint" >&2
   exit 2
 }
+
+# axonflow_pre_degrade <kind> <detail> <full message> <short reminder>: the
+# call runs without governance. It is logged locally, and the warning is shown
+# once per session, then as a short reminder every Nth call (degraded-mode.sh).
+axonflow_pre_degrade() {
+  local statement due
+  if [ -z "${_AXONFLOW_DEGRADED_LOADED:-}" ]; then
+    axonflow_pre_deny "AxonFlow governance blocked: the plugin is incomplete (scripts/lib/degraded-mode.sh is missing); reinstall the plugin."
+  fi
+  statement=$(axonflow_shell_command "${TOOL_NAME:-}" "${TOOL_INPUT:-}") || statement="${TOOL_INPUT:-}"
+  axonflow_degraded_log "$1" "$2" "${TOOL_NAME:-}" "$statement" "${HOOK_SESSION_ID:-}" "${HOOK_CWD:-}"
+  due=$(axonflow_degraded_notice_due "$1" "${HOOK_SESSION_ID:-}")
+  case "$due" in
+    full) axonflow_system_message "$3" ;;
+    short) axonflow_system_message "$4" ;;
+  esac
+  exit 0
+}
+
+# axonflow_pre_limit <limit_type>: over a request limit. Hosted runs the call
+# degraded (operator ruling 2026-12-06); a self-hosted operator's own limit
+# keeps its block. The throttle stamp only words the warning (its deadline,
+# when plausible for this limit): it never decides whether a call is checked.
+axonflow_pre_limit() {
+  local type="${1:-rate_limited}" deadline
+  if [ "$AXONFLOW_MODE" != "community-saas" ]; then
+    axonflow_pre_deny "AxonFlow governance blocked: the AxonFlow agent reported a limit ($(printf '%s' "$type" | tr -cd 'a-z_' | cut -c1-40)), so this tool call is blocked."
+  fi
+  deadline=$(axonflow_plausible_deadline "$type")
+  axonflow_pre_degrade limit "$type" "$(axonflow_limit_message "$type" "$deadline")" "$(axonflow_limit_reminder "$type" "$deadline")"
+}
+
+# Hosted with no linked credential: the call runs, with a warning that names
+# the exact link command (operator ruling 2026-12-06: degrade, never brick a
+# session). Nothing is sent to AxonFlow, so nothing is metered.
+if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -z "$AUTH" ]; then
+  [ -n "${TOOL_NAME:-}" ] || exit 0
+  axonflow_pre_degrade unlinked "no linked Hosted credential" "$(axonflow_unlinked_message)" "$(axonflow_unlinked_reminder)"
+fi
 
 # Build auth header array safely (avoids word-splitting)
 AUTH_HEADER=()
@@ -201,9 +289,6 @@ fi
 # as telemetry-ping; never blocks the hook hot path.
 "${SCRIPT_DIR}/version-check.sh" </dev/null &
 
-# Read hook input from stdin
-INPUT=$(cat)
-
 TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // empty')
 TOOL_INPUT=$(echo "$INPUT" | jq -c '.tool_input // {}')
 
@@ -249,20 +334,18 @@ if [ -z "$STATEMENT" ] || [ "$STATEMENT" = "null" ] || [ "$STATEMENT" = "{}" ]; 
   exit 0
 fi
 
-# Hosted limit back-off: when a recent governed call returned a 429/403
-# envelope, the throttle-until stamp suppresses outbound traffic until the
-# envelope's resets_at deadline. While a hosted Free-tier limit holds, the
-# tool call is BLOCKED with the limit named (the upgrade prompt was surfaced
-# when the throttle landed): over the cap is deny, not governance off (ruled
-# 2026-09-14; reversible here). An auth-failure cooldown also blocks locally:
-# a revoked device credential must never turn governance off for five minutes.
+# The throttle stamp never lets a call skip its check: a stamp is a file the
+# agent can write, so a limit is believed only from the server's answer to
+# THIS call (below). The one stamp that still acts is the auth-failure
+# cooldown, and it only blocks: a revoked device credential must never turn
+# governance off for five minutes, and a forged one can only deny.
 if axonflow_throttle_active; then
-  if [ "$(axonflow_throttle_reason)" = "auth_failure" ]; then
+  THROTTLE_TYPE=$(axonflow_throttle_reason)
+  if [ "$THROTTLE_TYPE" = "auth_failure" ]; then
     HINT_SUFFIX=""
     if [ -n "${AXONFLOW_USER_TOKEN:-}" ]; then HINT_SUFFIX=" ${USER_TOKEN_HINT}"; fi
     axonflow_pre_deny "AxonFlow governance blocked: the AxonFlow agent rejected authentication (HTTP 401) and an auth-failure cooldown is active.${HINT_SUFFIX}"
   fi
-  axonflow_pre_deny "$AXONFLOW_LIMIT_DENY_REASON"
 fi
 
 # Call AxonFlow check_policy via MCP server.
@@ -309,11 +392,18 @@ if [ "$CURL_EXIT" -ne 0 ]; then
 fi
 
 # Hosted limits: detect the structured envelope on 429 / 403 responses.
-# The helper stamps throttle-until + emits the upgrade prompt to stderr, and
-# the tool call is BLOCKED: over a hosted Free-tier limit is deny with the
-# visible upgrade prompt, not governance off (ruled 2026-09-14; reversible here).
+# The helper stamps throttle-until and notes the limit on stderr; on Hosted the
+# tool call runs degraded (allowed, warned, logged locally; operator ruling
+# 2026-12-06).
 if axonflow_handle_envelope_response "$HTTP_CODE" "$PRECHECK_BODY" "$PRECHECK_HEADERS"; then
-  axonflow_pre_deny "$AXONFLOW_LIMIT_DENY_REASON"
+  axonflow_pre_limit "$(axonflow_throttle_reason)"
+fi
+
+# Hosted, no active plan (402): degraded like a limit, with a warning that
+# names the Portal (operator ruling 2026-12-06: never brick the client; the
+# call gets no governance, not the paid product). Self-hosted keeps the block.
+if [ "$HTTP_CODE" = "402" ] && [ "$AXONFLOW_MODE" = "community-saas" ]; then
+  axonflow_pre_degrade limit payment_required "$(axonflow_payment_message)" "$(axonflow_payment_reminder)"
 fi
 
 # Stamp a 5-minute cooldown on HTTP 401 to prevent retry storms, then block
@@ -415,14 +505,13 @@ if [ -z "$TOOL_RESULT" ]; then
 fi
 
 # A result flagged isError, or one without a boolean `allowed`, is not a
-# decision: fail closed (ruled 2026-09-14). The Community SaaS Free-tier cap
-# answers exactly this way, with its upgrade envelope as the result text;
-# the envelope goes through the handler so the prompt and throttle still apply.
+# decision: fail closed (ruled 2026-09-14). A Hosted limit answers exactly this
+# way, with its envelope as the result text; that one runs degraded instead.
 RESULT_IS_ERROR=$(echo "$RESPONSE" | jq -r 'if .result.isError == true then "true" else "false" end' 2>/dev/null || echo "false")
 HAS_DECISION=$(echo "$TOOL_RESULT" | jq -r 'if (.allowed | type) == "boolean" then "true" else "false" end' 2>/dev/null || echo "false")
 if [ "$RESULT_IS_ERROR" = "true" ] || [ "$HAS_DECISION" != "true" ]; then
   if axonflow_handle_envelope_text "$TOOL_RESULT"; then
-    axonflow_pre_deny "$AXONFLOW_LIMIT_DENY_REASON"
+    axonflow_pre_limit "$(axonflow_throttle_reason)"
   fi
   RESULT_ERROR=$(echo "$TOOL_RESULT" | jq -r '.error // empty' 2>/dev/null || echo "")
   axonflow_pre_deny "AxonFlow governance blocked: ${RESULT_ERROR:-the AxonFlow agent returned a policy result without a decision}, so this tool call is blocked."

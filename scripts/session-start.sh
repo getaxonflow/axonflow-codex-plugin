@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# SessionStart hook (Codex): say up front when AxonFlow governance is degraded,
+# so a new session never starts silently ungoverned. No network call is made.
+# Codex's session-start.command.output carries systemMessage and
+# hookSpecificOutput.additionalContext, as Claude Code's does.
+#   - Hosted mode with no linked credential: the unlinked warning, with the
+#     exact link command;
+#   (a Hosted request limit is announced by the first tool call that meets it).
+# The session is marked as warned, so the first tool call does not repeat it
+# (scripts/lib/degraded-mode.sh). Prints nothing when governance is normal.
+
+command -v jq >/dev/null 2>&1 || exit 0
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+[ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ] || exit 0
+# shellcheck disable=SC1091
+. "${SCRIPT_DIR}/lib/degraded-mode.sh"
+
+INPUT=$(cat)
+SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null | tr -d '\r\n')
+if axonflow_governance_off; then
+  exit 0
+fi
+
+# Mode resolution mirrors pre-tool-check.sh: no endpoint and no auth means
+# Hosted; the Hosted origins are Hosted whatever else is set.
+mode="self-hosted"
+if [ -z "${AXONFLOW_ENDPOINT:-}" ] && [ -z "${AXONFLOW_AUTH:-}" ]; then
+  mode="community-saas"
+fi
+case "${AXONFLOW_ENDPOINT:-}" in
+  https://try.getaxonflow.com|https://try.getaxonflow.com/|https://try-staging.getaxonflow.com|https://try-staging.getaxonflow.com/) mode="community-saas" ;;
+esac
+AXONFLOW_MODE="$mode"
+export AXONFLOW_MODE
+
+emit() {
+  jq -cn --arg m "$1" '{systemMessage: $m, hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $m}}'
+}
+
+if [ "$mode" = "community-saas" ] && [ -z "${AXONFLOW_AUTH:-}" ]; then
+  # shellcheck disable=SC1091
+  . "${SCRIPT_DIR}/community-saas-bootstrap.sh" 2>/dev/null
+  if [ -z "${AXONFLOW_AUTH:-}" ]; then
+    axonflow_degraded_mark_shown unlinked "$SID"
+    emit "$(axonflow_unlinked_message)"
+    exit 0
+  fi
+fi
+
+# A request limit is announced by the first tool call, from the server's own
+# answer: the throttle stamp is a file the agent can write, so it decides
+# nothing here either.
+exit 0

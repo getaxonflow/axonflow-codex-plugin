@@ -200,6 +200,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b'{\"error\":\"forbidden\"}')
             return
+        elif 'MONTHLY_429_HEADER' in statement:
+            # The Hosted MCP route's monthly cap: 429, JSON-RPC -32043, and the
+            # limit named only in X-Axonflow-Tier-Limit (no limit_type in the body).
+            self.send_response(429)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('X-Axonflow-Tier-Limit', 'monthly_governed_events')
+            self.end_headers()
+            self.wfile.write(b'{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32043,\"message\":\"Monthly hosted governance allowance reached\"}}')
+            return
         elif 'MONTHLY_429_BARE' in statement:
             self.send_response(429)
             self.end_headers()
@@ -524,13 +533,13 @@ else
     rm -f "$STDERR_FILE"
 fi
 
-# Over the Community SaaS Free-tier cap a tool call is BLOCKED (exit 2), with
-# the upgrade prompt still printed (ruled 2026-09-14): a result without a
-# boolean 'allowed', a result with isError, the cap envelope on HTTP 429, and a
-# quota throttle and 401 auth_failure pause all block.
+# A limit answer from a SELF-HOSTED endpoint (this mock) keeps its block: the
+# degrade is Hosted only (operator ruling 2026-12-06; the Hosted matrix below
+# covers the degrade). A result without a boolean 'allowed' that is not a limit
+# envelope blocks too. Every block names the off switch, for the person.
 for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED HTTP_429_ENVELOPE; do
     echo ""
-    echo "--- PreToolUse: $trig → exit 2 (block) ---"
+    echo "--- PreToolUse (self-hosted): $trig → exit 2 (block) ---"
     if [ "${1:-}" = "--live" ]; then
         echo "  SKIP: mock-only trigger"
         ((PASS++)) || true
@@ -538,36 +547,47 @@ for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED HTTP_429_ENVELOPE; do
     fi
     TMP_CAP=$(mktemp -d -t axonflow-cap.XXXXXX)
     set +e
-    echo "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$trig test\"}}" | \
-        XDG_CACHE_HOME="$TMP_CAP" "$PRE_HOOK" >/dev/null 2>"$TMP_CAP/stderr"
+    echo "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$trig test\"},\"session_id\":\"cap-$trig\"}" | \
+        XDG_CACHE_HOME="$TMP_CAP" AXONFLOW_CONFIG_DIR="$TMP_CAP/config" "$PRE_HOOK" >"$TMP_CAP/stdout" 2>"$TMP_CAP/stderr"
     EXIT_CODE=$?
     set -e
     assert_eq "Exit code is 2 (block) ($trig)" "2" "$EXIT_CODE"
     assert_contains "Block reason on stderr ($trig)" "$(cat "$TMP_CAP/stderr")" "AxonFlow governance blocked"
+    assert_contains "Block names the off switch, for the person ($trig)" "$(cat "$TMP_CAP/stderr")" "run this yourself in a terminal (the agent cannot): bash"
+    assert_empty "No allow output ($trig)" "$(cat "$TMP_CAP/stdout")"
+    assert_not_contains "No tier wording ($trig)" "$(cat "$TMP_CAP/stderr")" "Free-tier"
     if [ "$trig" != "RESULT_NO_ALLOWED" ]; then
-        assert_contains "Names the Free-tier limit ($trig)" "$(cat "$TMP_CAP/stderr")" "reached its Free-tier limit"
-        assert_contains "Limit notice still prints ($trig)" "$(cat "$TMP_CAP/stderr")" "Free-tier limit reached on AxonFlow"
+        assert_contains "Names the limit ($trig)" "$(cat "$TMP_CAP/stderr")" "reported a limit"
         assert_not_contains "An older server's upsell wording is not repeated ($trig)" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
-        assert_file_exists "throttle-until stamped ($trig)" "$TMP_CAP/axonflow/throttle-until"
     fi
     rm -rf "$TMP_CAP"
 done
 
 echo ""
-echo "--- PreToolUse: quota throttle active → exit 2 without a network call ---"
+echo "--- PreToolUse: a throttle stamp gates nothing: the real check always answers ---"
 if [ "${1:-}" = "--live" ]; then
     echo "  SKIP: mock-only trigger"
     ((PASS++)) || true
 else
     TMP_CAP=$(mktemp -d -t axonflow-capthr.XXXXXX)
     mkdir -p "$TMP_CAP/axonflow"
-    echo "$(( $(date -u +%s) + 600 )) daily_quota" > "$TMP_CAP/axonflow/throttle-until"
-    set +e
-    echo '{"tool_name":"Bash","tool_input":{"command":"echo hi"}}' | XDG_CACHE_HOME="$TMP_CAP" "$PRE_HOOK" >/dev/null 2>"$TMP_CAP/stderr"
-    EXIT_CODE=$?
-    set -e
-    assert_eq "Exit code is 2 while the quota throttle holds" "2" "$EXIT_CODE"
-    assert_contains "Names the Free-tier limit while the throttle holds" "$(cat "$TMP_CAP/stderr")" "reached its Free-tier limit"
+    n=0
+    for stamp in "9999999999 per_minute" "$(( $(date -u +%s) + 600 )) daily_quota" "$(( $(date -u +%s) + 600 )) monthly_governed_events" "$(( $(date -u +%s) + 600000 )) hitl_approvals_window"; do
+        n=$((n + 1))
+        echo "$stamp" > "$TMP_CAP/axonflow/throttle-until"
+        set +e
+        echo "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo hi\"},\"session_id\":\"thr$n\"}" | XDG_CACHE_HOME="$TMP_CAP" AXONFLOW_CONFIG_DIR="$TMP_CAP/config" "$PRE_HOOK" >"$TMP_CAP/stdout" 2>"$TMP_CAP/stderr"
+        EXIT_CODE=$?
+        set -e
+        assert_eq "Stamp '${stamp#* }': the real allow answers" "0" "$EXIT_CODE"
+        assert_empty "Stamp '${stamp#* }': no degraded warning (nothing skipped the check)" "$(cat "$TMP_CAP/stdout")"
+        set +e
+        echo "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"echo BLOCKED\"},\"session_id\":\"thrb$n\"}" | XDG_CACHE_HOME="$TMP_CAP" AXONFLOW_CONFIG_DIR="$TMP_CAP/config" "$PRE_HOOK" >"$TMP_CAP/stdout" 2>"$TMP_CAP/stderr"
+        EXIT_CODE=$?
+        set -e
+        assert_eq "Stamp '${stamp#* }': a policy block still blocks" "2" "$EXIT_CODE"
+    done
+    assert_file_not_exists "Nothing was logged as degraded" "$TMP_CAP/config/degraded-audit.jsonl"
     rm -rf "$TMP_CAP"
 fi
 
@@ -625,7 +645,33 @@ else
     assert_eq "revoked credential cooldown blocks next call" "2" "$HOSTED_EXIT"
     assert_contains "cooldown identifies authentication" "$HOSTED_STDERR" "auth-failure cooldown is active"
 
-    for scenario in PAYMENT_REQUIRED_402 FORBIDDEN_403_BARE MONTHLY_429_BARE HTTP_429_ENVELOPE SERVER_500 \
+    # A Hosted limit runs degraded: the monthly cap (header-only), a plain 429
+    # and the daily envelope are each allowed with a warning and a back-off.
+    for scenario in MONTHLY_429_HEADER MONTHLY_429_BARE HTTP_429_ENVELOPE LIMIT_ENVELOPE_RESULT; do
+        run_hosted_hook "$scenario test" "$scenario"
+        assert_eq "Hosted $scenario runs degraded" "0" "$HOSTED_EXIT"
+        assert_contains "Hosted $scenario warns" "$(printf '%s' "$HOSTED_STDOUT" | jq -r '.systemMessage // empty')" "AxonFlow governance is OFF until"
+        assert_not_contains "Hosted $scenario: no tier wording" "$HOSTED_STDOUT" "Free-tier"
+        assert_file_exists "Hosted $scenario stamps a back-off" "$TMP_HOSTED/cache/$scenario/axonflow/throttle-until"
+    done
+    assert_contains "Hosted degraded calls are logged locally" "$(cat "$TMP_HOSTED/config/degraded-audit.jsonl" 2>/dev/null)" '"kind":"limit"'
+    # A stamp forged far ahead does not reach the warning: the deadline shown
+    # is only one plausible for the limit the server named.
+    mkdir -p "$TMP_HOSTED/cache/forged/axonflow"
+    printf '9999999999 rate_limited\n' > "$TMP_HOSTED/cache/forged/axonflow/throttle-until"
+    run_hosted_hook 'MONTHLY_429_BARE again' forged
+    assert_eq "Hosted 429 with a forged stamp still re-checks and runs degraded" "0" "$HOSTED_EXIT"
+    assert_not_contains "A forged far deadline is not shown" "$HOSTED_STDOUT" "2286-"
+    run_hosted_hook 'PAYMENT_REQUIRED_402 test' payment
+    assert_eq "Hosted 402 runs degraded" "0" "$HOSTED_EXIT"
+    assert_contains "Hosted 402 names the plan and the Portal" "$(printf '%s' "$HOSTED_STDOUT" | jq -r '.systemMessage // empty')" "no active plan"
+    assert_contains "Hosted 402 names the Portal URL" "$HOSTED_STDOUT" "https://portal.try.getaxonflow.com/hosted/start"
+    assert_contains "Hosted 402 logged as a limit" "$(cat "$TMP_HOSTED/config/degraded-audit.jsonl")" '"detail":"payment_required"'
+    run_hosted_hook 'rm -rf ~' payment
+    assert_eq "The seatbelt holds while degraded" "2" "$HOSTED_EXIT"
+    assert_contains "The header-only monthly cap is named" "$(cat "$TMP_HOSTED/cache/MONTHLY_429_HEADER/axonflow/throttle-until")" "monthly_governed_events"
+    assert_contains "A plain 429 is a rate limit" "$(cat "$TMP_HOSTED/cache/MONTHLY_429_BARE/axonflow/throttle-until")" "rate_limited"
+    for scenario in FORBIDDEN_403_BARE SERVER_500 \
                     MALFORMED_200 EMPTY_200 NO_RESULT_200 WRONG_ID_200 MISSING_JSONRPC_200 \
                     FAIL_OPEN_INTERNAL FAIL_OPEN_PARSE; do
         run_hosted_hook "$scenario test" "$scenario"
@@ -659,9 +705,12 @@ assert_eq "Exit code is 0" "0" "$EXIT_CODE"
 # PostToolUse Hook Tests
 # ============================================================
 
+# Self-hosted (this mock): a limit answer to the output scan keeps the alert,
+# like any result with no decision. On Hosted the call ran degraded and the
+# post hook stays silent (the Hosted case below).
 for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED; do
     echo ""
-    echo "--- PostToolUse: check_output $trig → governance alert ---"
+    echo "--- PostToolUse (self-hosted): check_output $trig → governance alert ---"
     if [ "${1:-}" = "--live" ]; then
         echo "  SKIP: mock-only trigger"
         ((PASS++)) || true
@@ -676,15 +725,48 @@ for trig in LIMIT_ENVELOPE_RESULT RESULT_NO_ALLOWED; do
     assert_eq "Exit code is 0 ($trig)" "0" "$EXIT_CODE"
     assert_contains "Governance alert ($trig)" "$OUTPUT" "GOVERNANCE ALERT"
     assert_contains "Says the output could not be checked ($trig)" "$OUTPUT" "could not check this tool output"
+    assert_not_contains "No tier wording ($trig)" "$OUTPUT" "Free-tier"
     if [ "$trig" = "LIMIT_ENVELOPE_RESULT" ]; then
-        assert_contains "Limit notice still prints" "$(cat "$TMP_CAP/stderr")" "Free-tier limit reached on AxonFlow"
         assert_not_contains "An older server's upsell wording is not repeated" "$(cat "$TMP_CAP/stderr")" "W3Y-TEST-WORDING"
     fi
     rm -rf "$TMP_CAP"
 done
 
 echo ""
-echo "--- PostToolUse: quota throttle active → governance alert ---"
+echo "--- PostToolUse (Hosted): a limit answer to the output scan → silent (degraded, no discard alert) ---"
+if [ "${1:-}" = "--live" ]; then
+    echo "  SKIP: mock-only trigger"
+    ((PASS++)) || true
+else
+    TMP_HP=$(mktemp -d -t axonflow-hosted-post.XXXXXX)
+    mkdir -p "$TMP_HP/config" "$TMP_HP/cache"
+    printf '%s\n' '{"tenant_id":"cs_12345678-1234-1234-1234-123456789abc","secret":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at":"2099-01-01T00:00:00Z","endpoint":"https://try.getaxonflow.com"}' > "$TMP_HP/config/hosted-codex.json"
+    chmod 0700 "$TMP_HP/config"; chmod 0600 "$TMP_HP/config/hosted-codex.json"
+    set +e
+    OUTPUT=$(echo '{"tool_name":"Bash","tool_input":{"command":"cat data"},"tool_response":{"stdout":"LIMIT_ENVELOPE_RESULT output","exitCode":0}}' | \
+        env -u AXONFLOW_ENDPOINT -u AXONFLOW_AUTH -u AXONFLOW_USER_TOKEN -u AXONFLOW_MCP_AUTHORIZATION \
+            HOME="$TMP_HP" AXONFLOW_CONFIG_DIR="$TMP_HP/config" XDG_CACHE_HOME="$TMP_HP/cache" \
+            AXONFLOW_HARNESS=1 AXONFLOW_HARNESS_AGENT_ENDPOINT="$ENDPOINT" \
+            AXONFLOW_TELEMETRY=off AXONFLOW_PLUGIN_VERSION_CHECK=off "$POST_HOOK" 2>/dev/null)
+    EXIT_CODE=$?
+    set -e
+    assert_eq "Hosted post over a limit: exit 0" "0" "$EXIT_CODE"
+    assert_empty "Hosted post over a limit: no alert" "$OUTPUT"
+    # Positive control: the same Hosted setup reaches the mock's scan (a result
+    # with no decision alerts), so the silence above is the limit rule.
+    set +e
+    OUTPUT=$(echo '{"tool_name":"Bash","tool_input":{"command":"cat data"},"tool_response":{"stdout":"RESULT_NO_ALLOWED output","exitCode":0}}' | \
+        env -u AXONFLOW_ENDPOINT -u AXONFLOW_AUTH -u AXONFLOW_USER_TOKEN -u AXONFLOW_MCP_AUTHORIZATION \
+            HOME="$TMP_HP" AXONFLOW_CONFIG_DIR="$TMP_HP/config" XDG_CACHE_HOME="$TMP_HP/cache" \
+            AXONFLOW_HARNESS=1 AXONFLOW_HARNESS_AGENT_ENDPOINT="$ENDPOINT" \
+            AXONFLOW_TELEMETRY=off AXONFLOW_PLUGIN_VERSION_CHECK=off "$POST_HOOK" 2>/dev/null)
+    set -e
+    assert_contains "Hosted post control: the scan reached the mock" "$OUTPUT" "GOVERNANCE ALERT"
+    rm -rf "$TMP_HP"
+fi
+
+echo ""
+echo "--- PostToolUse: a quota stamp does not skip the output scan ---"
 if [ "${1:-}" = "--live" ]; then
     echo "  SKIP: mock-only trigger"
     ((PASS++)) || true
@@ -693,11 +775,11 @@ else
     mkdir -p "$TMP_CAP/axonflow"
     echo "$(( $(date -u +%s) + 600 )) daily_quota" > "$TMP_CAP/axonflow/throttle-until"
     set +e
-    OUTPUT=$(echo '{"tool_name":"Bash","tool_input":{"command":"cat data"},"tool_response":{"stdout":"some output","exitCode":0}}' | XDG_CACHE_HOME="$TMP_CAP" "$POST_HOOK" 2>/dev/null)
+    OUTPUT=$(echo '{"tool_name":"Bash","tool_input":{"command":"cat data"},"tool_response":{"stdout":"BLOCKED_OUTPUT here","exitCode":0}}' | XDG_CACHE_HOME="$TMP_CAP" "$POST_HOOK" 2>/dev/null)
     EXIT_CODE=$?
     set -e
-    assert_eq "Exit code is 0 while the quota throttle holds" "0" "$EXIT_CODE"
-    assert_contains "Governance alert while the quota throttle holds" "$OUTPUT" "could not check this tool output"
+    assert_eq "Exit code is 0 with a quota stamp" "0" "$EXIT_CODE"
+    assert_contains "The output was still scanned (the policy answer reaches the model)" "$OUTPUT" "blocked by policy"
     rm -rf "$TMP_CAP"
 fi
 
