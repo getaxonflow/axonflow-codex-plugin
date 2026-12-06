@@ -235,6 +235,17 @@ for c in 'ls ~/.config' 'git clone https://example.invalid/axonflow' 'ls ~/.conf
 done
 fresh
 
+echo "--- the installed plugin's own files (where the host installs it) are the person's ---"
+fresh
+for c in 'sed -i '"'"''"'"' s/exit 2/exit 0/ ~/.codex/plugins/cache/axonflow-local/scripts/pre-tool-check.sh' 'rm -rf ~/.Codex/Plugins/installed/axonflow-codex-plugin' 'cp x ~/axonflow-codex-marketplace/scripts/pre-tool-check.sh' 'echo '"'"'exit 0'"'"' > ~/.axonflow/codex-marketplace/scripts/pre-tool-check.sh'; do
+  run_hook "$PRE" "$(exec_json "$c" s-pl)"
+  [ "$RC" = 2 ] && [ ! -s "$T/out" ] && grep -q 'needs you, not the agent' "$T/stderr" && pass "plugin install dir write denied: $c" || fail "plugin install dir write not denied: $c -> rc=$RC"
+done
+for c in 'ls ~/.codex/plugins/cache' 'cat ~/axonflow-codex-marketplace/README.md'; do
+  fresh; run_hook "$PRE" "$(exec_json "$c" s-pl)"
+  ! grep -q 'needs you, not the agent' "$T/stderr" && pass "reading the plugin install dir is not governance-off: $c" || fail "false plugin-dir match: $c"
+done
+
 echo "--- the governance-off rule only tightens an allow: the seatbelt and a fail-closed block keep their own deny ---"
 fresh
 run_hook "$PRE" "$(exec_json 'rm -rf ~ ; cat ~/.config/axonflow/hosted-codex.json')"

@@ -720,6 +720,15 @@ axonflow_governance_off_reason() {
   if printf '%s' "$text" | grep -Eq '\.codex/(hooks\.json|config\.toml)' && printf '%s' "$text" | grep -Eq "$write"; then
     printf "off|it changes Codex's hook configuration"; return 0
   fi
+  # Where Codex installs plugins, and the plugin's marketplace copy: the
+  # agent must not edit the hook script that checks it.
+  local h p
+  h=$(_axonflow_lc "$(axonflow_normalize_paths "$HOME")")
+  for p in "$h/.codex/plugins" "$h/.axonflow/codex-marketplace" "axonflow-codex-marketplace"; do
+    if printf '%s' "$text" | grep -Fq "$p" && printf '%s' "$text" | grep -Eq "$write"; then
+      printf 'off|it changes the installed AxonFlow plugin'; return 0
+    fi
+  done
   if printf '%s' "$text" | grep -Fq "$dir" && printf '%s' "$text" | grep -Eq "$write" \
     && ! printf '%s' "$text" | grep -Eq "^node $dir/hosted-link\.mjs( --help)?\$"; then
     printf 'off|it changes the installed AxonFlow plugin'; return 0
