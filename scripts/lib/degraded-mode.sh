@@ -683,7 +683,7 @@ _axonflow_touches_config() {
   printf '%s' "$t" | grep -Eq '(^|[^a-z0-9_])axonflow_config_dir([^a-z0-9_]|$)' && return 0
   # The files by name, so a relative path (cd ~/.config; ... axonflow/...)
   # is caught too.
-  printf '%s' "$t" | grep -Eq '(^|[^a-z0-9_.-])(axonflow/)?(hosted-[a-z-]+\.json|try-registration\.json|user-token\.json|linked-sessions|linked-install|trusted-env|throttle-until)([^a-z0-9_.-]|$)'
+  printf '%s' "$t" | grep -Eq '(^|[^a-z0-9_.-])(axonflow/)?(hosted-[a-z-]+\.json|try-registration\.json|user-token\.json|linked-sessions|install-linked|trusted-env|throttle-until)([^a-z0-9_.-]|$)'
 }
 
 # axonflow_governance_off_reason <tool_name> <tool_input_json>: prints why and
@@ -856,7 +856,7 @@ axonflow_session_was_linked() {
 # which the agent cannot touch. Only the person clears it, with
 # `hosted-link.mjs --unlink` (which the agent is refused).
 _axonflow_install_markers() {
-  printf '%s/linked-install\n%s/axonflow/linked-install\n' "${_AXONFLOW_DEGRADED_LOG_DIR%/}" "${XDG_CACHE_HOME:-$HOME/.cache}"
+  printf '%s/install-linked\n%s/axonflow/install-linked\n' "${_AXONFLOW_DEGRADED_LOG_DIR%/}" "${XDG_CACHE_HOME:-$HOME/.cache}"
 }
 
 # axonflow_mark_linked_install: records that this installation ran linked.
