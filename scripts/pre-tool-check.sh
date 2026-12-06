@@ -258,7 +258,7 @@ axonflow_pre_limit() {
 # itself).
 if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -z "$AUTH" ]; then
   [ -n "${TOOL_NAME:-}" ] || exit 0
-  if [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ] && axonflow_session_was_linked "${HOOK_SESSION_ID:-}"; then
+  if [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ] && axonflow_hosted_was_linked "${HOOK_SESSION_ID:-}"; then
     axonflow_relink_message >&2
     echo >&2
     exit 2
@@ -267,6 +267,7 @@ if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -z "$AUTH" ]; then
 fi
 if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -n "${_AXONFLOW_DEGRADED_LOADED:-}" ]; then
   axonflow_mark_linked_session "${HOOK_SESSION_ID:-}"
+  axonflow_mark_linked_install
 fi
 
 # Build auth header array safely (avoids word-splitting)

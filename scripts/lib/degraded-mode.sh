@@ -705,7 +705,7 @@ axonflow_governance_off_reason() {
   if printf '%s' "$text" | grep -Eq 'axonflow-off\.sh[^;&|]*(^|[^a-z])off([^a-z]|$)'; then
     printf 'off|it turns AxonFlow governance off'; return 0
   fi
-  if printf '%s' "$text" | grep -q 'hosted-link\.mjs' && printf '%s' "$text" | grep -Eq -- '--(replace|endpoint|portal)([^a-z]|$)'; then
+  if printf '%s' "$text" | grep -q 'hosted-link\.mjs' && printf '%s' "$text" | grep -Eq -- '--(replace|unlink|endpoint|portal)([^a-z]|$)'; then
     printf 'config|it re-links AxonFlow to another account or endpoint'; return 0
   fi
   if printf '%s' "$text" | grep -q 'codex-governance-off' || _axonflow_touches_config "$text"; then
@@ -839,8 +839,50 @@ axonflow_session_was_linked() {
   return 1
 }
 
+# The install-level marker: once this installation has run with a linked
+# Hosted credential, a missing, expired or unreadable credential DENIES in
+# every session (new ones too) instead of degrading, so neither a session nor
+# a later one can unlink governance by losing the credential. It is written in
+# the config directory and the cache directory (either copy counts), both of
+# which the agent cannot touch. Only the person clears it, with
+# `hosted-link.mjs --unlink` (which the agent is refused).
+_axonflow_install_markers() {
+  printf '%s/linked-install\n%s/axonflow/linked-install\n' "${_AXONFLOW_DEGRADED_LOG_DIR%/}" "${XDG_CACHE_HOME:-$HOME/.cache}"
+}
+
+# axonflow_mark_linked_install: records that this installation ran linked.
+# Never fails the hook.
+axonflow_mark_linked_install() {
+  local m
+  while IFS= read -r m; do
+    [ -n "$m" ] && [ ! -f "$m" ] || continue
+    (
+      umask 077
+      mkdir -p "${m%/*}" 2>/dev/null || exit 0
+      [ -L "${m%/*}" ] && exit 0
+      : > "$m" 2>/dev/null
+    ) || true
+  done <<<"$(_axonflow_install_markers)"
+  return 0
+}
+
+# axonflow_install_was_linked: 0 when either copy of the install marker exists.
+axonflow_install_was_linked() {
+  local m
+  while IFS= read -r m; do
+    [ -n "$m" ] && [ -e "$m" ] && return 0
+  done <<<"$(_axonflow_install_markers)"
+  return 1
+}
+
+# axonflow_hosted_was_linked <session_id>: this session, or this
+# installation, ran with a linked Hosted credential.
+axonflow_hosted_was_linked() {
+  axonflow_session_was_linked "$1" || axonflow_install_was_linked
+}
+
 axonflow_relink_message() {
-  printf '%s' "AxonFlow governance blocked: this session used a linked AxonFlow Hosted credential, and that credential is now missing, expired or unreadable, so tool calls are blocked instead of running ungoverned. Re-link it yourself (not the agent), in a terminal: $(axonflow_link_command)"
+  printf '%s' "AxonFlow governance blocked: this installation was linked to AxonFlow Hosted, and its credential is now missing, expired or unreadable, so tool calls are blocked instead of running ungoverned. Re-link it yourself (not the agent), in a terminal: $(axonflow_link_command)   To stop using AxonFlow Hosted on purpose, run yourself: $(axonflow_link_command) --unlink"
 }
 
 # axonflow_prune_linked_sessions: drops linked-session markers older than 30

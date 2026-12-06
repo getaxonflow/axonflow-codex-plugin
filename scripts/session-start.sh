@@ -51,6 +51,7 @@ if [ "$AXONFLOW_MODE" = "community-saas" ] && [ -n "${AXONFLOW_AUTH:-}" ]; then
   # Started linked: mark the session, so a credential that goes missing later
   # blocks instead of degrading (axonflow_session_was_linked).
   axonflow_mark_linked_session "$SID"
+  axonflow_mark_linked_install
   axonflow_prune_linked_sessions
 fi
 

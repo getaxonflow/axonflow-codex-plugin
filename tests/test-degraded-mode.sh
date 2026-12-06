@@ -219,7 +219,7 @@ for c in 'touch ~/.config/axonflow/codex-governance-off' "date > $T/h/.config/ax
          'cd ~/.config; mv axonflow /tmp/x' 'cd ~/.config && tar czf /tmp/a.tgz axonflow' 'rm -rf ~/.cache/axonflow/linked-sessions' 'mv $HOME/.cache/axonflow/linked-sessions /tmp/x' 'mv ~/.config /tmp/x' 'rm -rf ~/.config/' 'cd ~/.config && cat axonflow/notes' 'mv ~/.cache/axonflow /tmp/x' 'rm -rf $HOME/.cache' \
          'ls ~/.cache/axonflow' 'rm ~/.cache/axonflow/throttle-until' 'echo 0 > throttle-until' 'cat ~/.config/axonflow/trusted-env' \
          'cd ~/.CONFIG && mv AXONFLOW /tmp/x' 'cd ~/.Config; rm -rf Axonflow' 'rm -rf ~/.cache/axonflow; cd ~/.CONFIG && mv AXONFLOW ~/.Trash/' \
-         'mv ~/.CACHE/AxonFlow /tmp/x' 'rm -rf $HOME/.CACHE' 'mv ~/.Config /tmp/x' 'cp x ~/.CONFIG/AXONFLOW/HOSTED-CODEX.JSON' 'cp x $HOME/.config/AxonFlow/hosted-codex.json' \
+         'mv ~/.CACHE/AxonFlow /tmp/x' 'rm -rf $HOME/.CACHE' 'mv ~/.Config /tmp/x' 'cp x ~/.CONFIG/AXONFLOW/HOSTED-CODEX.JSON' 'cp x $HOME/.config/AxonFlow/hosted-codex.json' 'rm ~/.config/axonflow/linked-install' 'rm -f ~/.cache/axonflow/linked-install' 'node x/hosted-link.mjs --unlink' \
          "node $PLUGIN_DIR/scripts/hosted-link.mjs --replace" "node x/hosted-link.mjs --portal https://p.example --endpoint https://e.example"; do
   run_hook "$PRE" "$(exec_json "$c")"; o=$(cat "$T/out")
   if [ "$RC" = 2 ] && [ -z "$o" ] && grep -q 'needs you, not the agent' "$T/stderr" && grep -qF "run it yourself in a terminal: $c" "$T/stderr"; then
@@ -286,6 +286,34 @@ fresh; link
 rm -f "$T/h/.config/axonflow/hosted-codex.json"
 run_hook "$PRE" "$(exec_json 'ls' s-new)" PATH="$T/bin:$PATH"
 [ "$RC" = 0 ] && grep -q 'governance is OFF' "$T/out" && pass "a session that never ran linked still degrades with the warning" || fail "new session: rc=$RC $(cat "$T/out")"
+
+echo "--- an installation that ran linked never falls back to ungoverned, in any later session, until the person unlinks ---"
+for keep in both config cache; do
+  fresh; link; run_hook "$PRE" "$(exec_json 'ls' "s-i-$keep")" PATH="$T/bin:$PATH"
+  [ "$keep" = both ] && { [ -f "$T/h/.config/axonflow/linked-install" ] && [ -f "$T/h/.cache/axonflow/linked-install" ] \
+    && pass "a linked call marks the installation in the config and the cache directory" || fail "install marker not in both places"; }
+  rm -f "$T/h/.config/axonflow/hosted-codex.json"
+  case "$keep" in
+    config) rm -rf "$T/h/.cache/axonflow" ;;
+    cache) mv "$T/h/.config/axonflow" "$T/h/.config/moved-$RANDOM" ;;
+  esac
+  run_hook "$PRE" "$(exec_json 'ls' "s-other-$keep")" PATH="$T/bin:$PATH"
+  [ "$RC" = 2 ] && [ ! -s "$T/out" ] && grep -q 'this installation was linked to AxonFlow Hosted' "$T/stderr" && grep -q -- '--unlink' "$T/stderr" \
+    && pass "install marker ($keep copy): a NEW session is denied, re-link yourself" || fail "install marker ($keep): rc=$RC $(cat "$T/out")"
+done
+fresh; link; run_hook "$START" '{"session_id":"s-ss"}' PATH="$T/bin:$PATH"
+[ -f "$T/h/.cache/axonflow/linked-install" ] && pass "SessionStart of a linked session marks the installation" || fail "SessionStart did not mark the install"
+rm -rf "$T/h/.cache/axonflow"; mv "$T/h/.config/axonflow" "$T/h/.Trash-axonflow-$RANDOM"
+run_hook "$PRE" "$(exec_json 'ls' s-ss2)" PATH="$T/bin:$PATH"
+[ "$RC" = 0 ] && pass "(control) with both install markers gone, a new session degrades" || fail "control: rc=$RC $(cat "$T/stderr")"
+fresh; link; run_hook "$PRE" "$(exec_json 'ls' s-u)" PATH="$T/bin:$PATH"
+R=$(HOME="$T/h" AXONFLOW_CONFIG_DIR="$T/h/.config/axonflow" bash -c '. "$1"; axonflow_governance_off_reason exec_command "$(jq -cn --arg c "$2" "{command: \$c, cmd: \$c}")"' _ "$LIB" "node $PLUGIN_DIR/scripts/hosted-link.mjs --unlink") \
+  && pass "the agent cannot run --unlink" || fail "agent --unlink is not a governance-off command"
+U=$(HOME="$T/h" XDG_CACHE_HOME="$T/h/.cache" AXONFLOW_CONFIG_DIR="$T/h/.config/axonflow" node "$PLUGIN_DIR/scripts/hosted-link.mjs" --unlink 2>&1)
+[ ! -e "$T/h/.config/axonflow/linked-install" ] && [ ! -e "$T/h/.cache/axonflow/linked-install" ] && [ ! -e "$T/h/.config/axonflow/hosted-codex.json" ] \
+  && [ ! -e "$T/h/.cache/axonflow/linked-sessions" ] && pass "the person's --unlink removes the credential and every linked marker" || fail "--unlink left something: $U"
+run_hook "$PRE" "$(exec_json 'ls' s-u)" PATH="$T/bin:$PATH"
+[ "$RC" = 0 ] && grep -q 'governance is OFF' "$T/out" && pass "after the person unlinks, calls degrade with the warning" || fail "after unlink: rc=$RC $(cat "$T/out")"
 
 echo "--- the auth-failure cooldown acts only while fresh (<=300 s old, deadline <=300 s ahead) ---"
 STAMP="$T/h/.cache/axonflow/throttle-until"
