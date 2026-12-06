@@ -647,39 +647,43 @@ _axonflow_config_dir() {
 # unlinked one, so it is the person's to do.
 # _axonflow_names_dir_with_write <text> <dir>: 0 when <text> names <dir>
 # itself (not a path below it) and holds a write verb.
+# _axonflow_lc <text>: the text in lower case. macOS file names are case
+# insensitive, so ~/.CONFIG/AxonFlow names ~/.config/axonflow: every
+# protected-path match compares lower-cased text with lower-cased paths.
+_axonflow_lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
 _axonflow_names_dir_with_write() {
   local t="$1" d="$2"
-  [ -n "$d" ] && [ "$d" != / ] && [ "$d" != "$HOME" ] || return 1
+  [ -n "$d" ] && [ "$d" != / ] && [ "$d" != "$(_axonflow_lc "$HOME")" ] || return 1
   case "$t" in *"$d"|*"$d"/|*"$d"[[:space:]\;\&\|\)\<\>\`\'\"]*|*"$d"/[[:space:]\;\&\|\)\<\>\`\'\"]*) ;; *) return 1 ;; esac
   printf '%s' "$t" | grep -Eq '(^|[^A-Za-z0-9_.-])(mv|rm|rmdir|cp|ln|chmod|chown|chflags|tar|rsync|unlink|trash|install)([^A-Za-z0-9_.-]|$)'
 }
 
 _axonflow_touches_config() {
-  local t c
-  t=$(axonflow_normalize_paths "$1")
-  c=$(_axonflow_config_dir)
+  local t c ca d
+  t=$(_axonflow_lc "$(axonflow_normalize_paths "$1")")
+  c=$(_axonflow_lc "$(_axonflow_config_dir)")
   [ -n "$c" ] && [ "$c" != / ] || return 1
   case "$t" in *"$c"/*|*"$c"|*"$c"[[:space:]\;\&\|\)\<\>\`\'\"]*) return 0 ;; esac
-  # Directories that hold one of them, named themselves with a write verb
-  # (moving or removing one takes the credential or the markers with it):
-  # the directory above the config directory (~/.config), the cache
-  # directory's axonflow folder and the folder above it (~/.cache).
-  local d
-  for d in "${c%/*}" "$(axonflow_normalize_paths "${XDG_CACHE_HOME:-$HOME/.cache}/axonflow")" "$(axonflow_normalize_paths "${XDG_CACHE_HOME:-$HOME/.cache}")"; do
+  # The cache directory's axonflow folder (the second copy of the linked
+  # markers and the throttle stamp), and anything in it.
+  ca=$(_axonflow_lc "$(axonflow_normalize_paths "${XDG_CACHE_HOME:-$HOME/.cache}/axonflow")")
+  case "$t" in *"$ca"/*|*"$ca"|*"$ca"[[:space:]\;\&\|\)\<\>\`\'\"]*) return 0 ;; esac
+  # The folders above them (~/.config, ~/.cache), named themselves with a
+  # write verb: moving or removing one takes the credential or the markers
+  # with it.
+  for d in "${c%/*}" "${ca%/*}"; do
     _axonflow_names_dir_with_write "$t" "$d" && return 0
   done
-  # The second copy of the linked-session markers, in the cache directory.
-  c=$(axonflow_normalize_paths "$(_axonflow_linked_cache_dir)")
-  case "$t" in *"$c"/*|*"$c"|*"$c"[[:space:]\;\&\|\)\<\>\`\'\"]*) return 0 ;; esac
   # A bare, relative `axonflow` path segment in a command that names a
   # .config or .cache directory (cd ~/.config; mv axonflow x).
   case "$t" in *.config*|*.cache*)
     printf '%s' "$t" | grep -Eq '(^|[[:space:]=:;&|(<>`'"'"'"])axonflow(/|$|[[:space:];&|)<>`'"'"'"])' && return 0 ;;
   esac
-  printf '%s' "$t" | grep -Eq '(^|[^A-Za-z0-9_])AXONFLOW_CONFIG_DIR([^A-Za-z0-9_]|$)' && return 0
+  printf '%s' "$t" | grep -Eq '(^|[^a-z0-9_])axonflow_config_dir([^a-z0-9_]|$)' && return 0
   # The files by name, so a relative path (cd ~/.config; ... axonflow/...)
   # is caught too.
-  printf '%s' "$t" | grep -Eq '(^|[^A-Za-z0-9_.-])(axonflow/)?(hosted-[a-z-]+\.json|try-registration\.json|user-token\.json|linked-sessions)([^A-Za-z0-9_.-]|$)'
+  printf '%s' "$t" | grep -Eq '(^|[^a-z0-9_.-])(axonflow/)?(hosted-[a-z-]+\.json|try-registration\.json|user-token\.json|linked-sessions|linked-install|trusted-env|throttle-until)([^a-z0-9_.-]|$)'
 }
 
 # axonflow_governance_off_reason <tool_name> <tool_input_json>: prints why and
@@ -696,8 +700,8 @@ axonflow_governance_off_reason() {
   local cmd text dir write='(^|[^a-z_-])(rm|mv|cp|ln|chmod|chown|sed|perl|tee|truncate|touch|install|dd|python3?|node|ruby)([^a-z_-]|$)|>'
   cmd=$(axonflow_shell_command "$1" "$2") || return 1
   text=$(printf '%s' "$cmd" | tr -d "\"'\\\\")
-  text=$(axonflow_normalize_paths "$text")
-  dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)"
+  text=$(_axonflow_lc "$(axonflow_normalize_paths "$text")")
+  dir=$(_axonflow_lc "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd)")
   if printf '%s' "$text" | grep -Eq 'axonflow-off\.sh[^;&|]*(^|[^a-z])off([^a-z]|$)'; then
     printf 'off|it turns AxonFlow governance off'; return 0
   fi

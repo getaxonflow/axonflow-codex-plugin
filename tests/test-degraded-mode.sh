@@ -217,6 +217,9 @@ for c in 'touch ~/.config/axonflow/codex-governance-off' "date > $T/h/.config/ax
          "sed -i '' s/2999/2000/ \$HOME/.config//axonflow/hosted-codex.json" 'rm -rf ~/.config/axonflow/linked-sessions' 'cd ~/.config && mv axonflow/hosted-codex.json /tmp' \
          'ls ${HOME}/.config/./axonflow' 'ls ~/x/../.config/axonflow' 'echo $AXONFLOW_CONFIG_DIR' \
          'cd ~/.config; mv axonflow /tmp/x' 'cd ~/.config && tar czf /tmp/a.tgz axonflow' 'rm -rf ~/.cache/axonflow/linked-sessions' 'mv $HOME/.cache/axonflow/linked-sessions /tmp/x' 'mv ~/.config /tmp/x' 'rm -rf ~/.config/' 'cd ~/.config && cat axonflow/notes' 'mv ~/.cache/axonflow /tmp/x' 'rm -rf $HOME/.cache' \
+         'ls ~/.cache/axonflow' 'rm ~/.cache/axonflow/throttle-until' 'echo 0 > throttle-until' 'cat ~/.config/axonflow/trusted-env' \
+         'cd ~/.CONFIG && mv AXONFLOW /tmp/x' 'cd ~/.Config; rm -rf Axonflow' 'rm -rf ~/.cache/axonflow; cd ~/.CONFIG && mv AXONFLOW ~/.Trash/' \
+         'mv ~/.CACHE/AxonFlow /tmp/x' 'rm -rf $HOME/.CACHE' 'mv ~/.Config /tmp/x' 'cp x ~/.CONFIG/AXONFLOW/HOSTED-CODEX.JSON' 'cp x $HOME/.config/AxonFlow/hosted-codex.json' \
          "node $PLUGIN_DIR/scripts/hosted-link.mjs --replace" "node x/hosted-link.mjs --portal https://p.example --endpoint https://e.example"; do
   run_hook "$PRE" "$(exec_json "$c")"; o=$(cat "$T/out")
   if [ "$RC" = 2 ] && [ -z "$o" ] && grep -q 'needs you, not the agent' "$T/stderr" && grep -qF "run it yourself in a terminal: $c" "$T/stderr"; then
@@ -226,7 +229,7 @@ for c in 'touch ~/.config/axonflow/codex-governance-off' "date > $T/h/.config/ax
   fi
 done
 grep -q 'governance off needs a person' "$T/h/.config/axonflow/degraded-audit.jsonl" 2>/dev/null && pass "governance-off denies are logged locally" || fail "governance-off deny not logged"
-for c in 'ls ~/.config' 'git clone https://example.invalid/axonflow' 'ls ~/.config/axonflow-tools' 'cat ~/.cache/pip/axonflow.txt' 'ls ~/.cache/axonflow' 'rm ~/.cache/axonflow/throttle-until'; do
+for c in 'ls ~/.config' 'git clone https://example.invalid/axonflow' 'ls ~/.config/axonflow-tools' 'cat ~/.cache/pip/axonflow.txt' 'ls ~/.CONFIG' 'cat ~/.Cache/pip/AxonFlow.txt'; do
   fresh; run_hook "$PRE" "$(exec_json "$c" s-neg)"
   ! grep -q 'needs you, not the agent' "$T/stderr" && pass "not a config touch: $c" || fail "false config touch: $c"
 done
