@@ -4,8 +4,13 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 hook_shell=${AXONFLOW_TEST_BASH:-bash}
 tmp=$(mktemp -d -t axonflow-hosted-url.XXXXXX)
-trap 'rm -rf "$tmp"' EXIT
-mkdir -p "$tmp/bin" "$tmp/config" "$tmp/cache"
+# The hooks keep only PATH entries under the plugin's tests/.run/
+# (scripts/lib/hook-env.sh): the curl stub lives there, linked as $tmp/bin.
+mkdir -p "$root/tests/.run"
+stub=$(mktemp -d "$root/tests/.run/hosted.XXXXXX")
+trap 'rm -rf "$tmp" "$stub"' EXIT
+mkdir -p "$tmp/config" "$tmp/cache"
+ln -s "$stub" "$tmp/bin"
 printf '#!/bin/sh\nexit 7\n' > "$tmp/bin/curl"
 chmod +x "$tmp/bin/curl"
 printf '%s\n' '{"tenant_id":"cs_12345678-1234-1234-1234-123456789abc","secret":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","expires_at":"2099-01-01T00:00:00Z","endpoint":"https://try.getaxonflow.com"}' > "$tmp/config/hosted-codex.json"

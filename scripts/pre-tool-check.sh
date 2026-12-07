@@ -16,6 +16,25 @@
 # allowed with a visible warning ({"systemMessage": ...}, exit 0) and logged
 # locally (operator ruling 2026-12-06; scripts/lib/degraded-mode.sh).
 
+# Fixed PATH, no BASH_ENV: before anything else runs (scripts/lib/hook-env.sh).
+_AXF_HOOK_DIR="${0%/*}"
+[ "$_AXF_HOOK_DIR" = "$0" ] && _AXF_HOOK_DIR=.
+if [ -f "${_AXF_HOOK_DIR}/lib/hook-env.sh" ]; then
+  # shellcheck disable=SC1091
+  . "${_AXF_HOOK_DIR}/lib/hook-env.sh"
+else
+  echo "AxonFlow governance blocked: the plugin is incomplete (scripts/lib/hook-env.sh is missing); reinstall the plugin." >&2
+  exit 2
+fi
+# curl and jq come only from the fixed system directories (or the tests'
+# own stubs under tests/.run/).
+for _axf_tool in curl jq; do
+  if command -v "$_axf_tool" >/dev/null 2>&1 && ! axonflow_trusted_tool "$_axf_tool"; then
+    echo "AxonFlow governance blocked: $_axf_tool resolved outside trusted dirs." >&2
+    exit 2
+  fi
+done
+
 # Read the hook input once, before anything can answer.
 INPUT=$(cat)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -63,7 +82,13 @@ if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ];
     axonflow_degraded_log host_management "allow-listed plugin management command, not checked" "$TOOL_NAME" "$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")" "$HOOK_SESSION_ID" "$HOOK_CWD"
     exit 0
   fi
-  if SEATBELT_RULE=$(axonflow_catastrophic_reason "$TOOL_NAME" "$TOOL_INPUT"); then
+  SEATBELT_RULE=$(axonflow_catastrophic_reason "$TOOL_NAME" "$TOOL_INPUT") || SEATBELT_RULE=""
+  if axonflow_seatbelt_off; then
+    # Switched off by the person (~/.config/axonflow/seatbelt-off): every
+    # call is logged while the file exists, and what would have been denied
+    # is named.
+    axonflow_degraded_log seatbelt "seatbelt off by ${AXONFLOW_SEATBELT_OFF_FILE}${SEATBELT_RULE:+; would deny: $SEATBELT_RULE}" "$TOOL_NAME" "$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")" "$HOOK_SESSION_ID" "$HOOK_CWD"
+  elif [ -n "$SEATBELT_RULE" ]; then
     axonflow_degraded_log seatbelt "$SEATBELT_RULE" "$TOOL_NAME" "$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")" "$HOOK_SESSION_ID" "$HOOK_CWD"
     axonflow_seatbelt_reason "$SEATBELT_RULE" >&2
     echo >&2
@@ -94,7 +119,7 @@ elif [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ]; then
   # No jq: the seatbelt still reads the command (sed, one-line hook JSON).
   # shellcheck disable=SC1091
   . "${SCRIPT_DIR}/lib/degraded-mode.sh"
-  if NOJQ_RULE=$(axonflow_catastrophic_reason_nojq "$INPUT"); then
+  if ! axonflow_seatbelt_off && NOJQ_RULE=$(axonflow_catastrophic_reason_nojq "$INPUT"); then
     axonflow_seatbelt_reason "$NOJQ_RULE" >&2
     echo >&2
     exit 2
@@ -178,7 +203,8 @@ case "$ENDPOINT" in
   https://try.getaxonflow.com|https://try-staging.getaxonflow.com) AXONFLOW_MODE="community-saas" ;;
 esac
 AUTH="${AXONFLOW_AUTH:-}"
-REQUEST_TIMEOUT_SECONDS="${AXONFLOW_TIMEOUT_SECONDS:-8}"
+# Kept inside the 15-second hook timeout (scripts/lib/hook-env.sh).
+REQUEST_TIMEOUT_SECONDS=$(axonflow_clamp_timeout "${AXONFLOW_TIMEOUT_SECONDS:-}" 6)
 export AXONFLOW_MODE
 
 # Mode-clarity canary on stderr (NEVER stdout — stdout is the hook protocol).
@@ -418,8 +444,11 @@ fi
 # Hosted limits: capture HTTP status + headers + body separately so the
 # envelope handler can detect 429 / 403 and stamp the throttle deadline
 # before we fall through to the JSON-RPC parser.
-PRECHECK_BODY=$(mktemp)
-PRECHECK_HEADERS=$(mktemp)
+PRECHECK_BODY=$(axonflow_mktemp 2>/dev/null) || PRECHECK_BODY=""
+PRECHECK_HEADERS=$(axonflow_mktemp 2>/dev/null) || PRECHECK_HEADERS=""
+if [ -z "$PRECHECK_BODY" ] || [ -z "$PRECHECK_HEADERS" ]; then
+  axonflow_pre_deny "AxonFlow governance blocked: the hook could not create a temporary file to check this call. Free some disk space or check TMPDIR, then retry."
+fi
 _AXONFLOW_TMP_FILES+=("$PRECHECK_BODY" "$PRECHECK_HEADERS")
 HTTP_CODE=$(curl -sS --max-time "$REQUEST_TIMEOUT_SECONDS" \
   -D "$PRECHECK_HEADERS" -o "$PRECHECK_BODY" -w '%{http_code}' \

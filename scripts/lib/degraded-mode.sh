@@ -89,14 +89,14 @@ _axonflow_catastrophic_segment() {
   while [ "$i" -lt "$n" ]; do
     w="${words[$i]}"
     case "$w" in
-      sudo|doas|command|nohup|nice|time|exec|builtin|env|xargs|caffeinate|timeout|gtimeout) wrapper="$w"; i=$((i + 1)) ;;
+      sudo|doas|command|nohup|nice|time|exec|builtin|env|xargs|caffeinate|timeout|gtimeout|coproc|watch) wrapper="$w"; i=$((i + 1)) ;;
       # Shell keywords that start a command list run the next word too.
       if|then|do|else|elif|while|until|!) i=$((i + 1)) ;;
       -*)
         [ -n "$wrapper" ] || break
         # Options that take a value: skip the value too (sudo -u root, env -u X, timeout -s KILL).
         case "$wrapper:$w" in
-          sudo:-u|sudo:-g|sudo:-h|sudo:-p|sudo:-C|sudo:-U|sudo:-r|sudo:-t|sudo:-D|sudo:-T|doas:-u|doas:-C|env:-u|env:-C|env:-S|env:-P|timeout:-s|timeout:-k|gtimeout:-s|gtimeout:-k|nice:-n|xargs:-I|xargs:-n|xargs:-P|xargs:-L|xargs:-s|xargs:-E|xargs:-d) i=$((i + 2)) ;;
+          sudo:-u|sudo:-g|sudo:-h|sudo:-p|sudo:-C|sudo:-U|sudo:-r|sudo:-t|sudo:-D|sudo:-T|doas:-u|doas:-C|env:-u|env:-C|env:-S|env:-P|timeout:-s|timeout:-k|gtimeout:-s|gtimeout:-k|nice:-n|watch:-n|xargs:-I|xargs:-n|xargs:-P|xargs:-L|xargs:-s|xargs:-E|xargs:-d) i=$((i + 2)) ;;
           *) i=$((i + 1)) ;;
         esac
         ;;
@@ -109,6 +109,8 @@ _axonflow_catastrophic_segment() {
   # r\m runs rm: backslashes inside the command word are quoting only.
   base="${words[$i]//\\/}"
   base="${base##*/}"
+  # A command word built at run time ($(echo rm), $X, ${RM:-rm}) may be rm.
+  case "${words[$i]}" in __AXF_SUB__*|\$*) base="rm" ;; esac
   case "$base" in
     bash|sh|zsh|dash|ksh|fish|eval)
       [ "$depth" -lt 3 ] || return 1
@@ -208,12 +210,7 @@ _axonflow_catastrophic_segment() {
       while [ "$k" -lt "$n" ]; do
         w="${words[$k]}"
         case "$w" in
-          # A name or path filter narrows the find to matching entries (find ~
-          # -name .DS_Store -delete), unless the pattern matches everything.
-          -name|-iname|-path|-ipath|-wholename|-iwholename|-regex|-iregex)
-            case "${words[$((k + 1))]:-}" in ''|'*'|'.*'|'*/*') ;; *) filtered=1 ;; esac
-            k=$((k + 1))
-            ;;
+          -name|-iname|-path|-ipath|-wholename|-iwholename|-regex|-iregex) k=$((k + 1)) ;;
           -delete) destructive=1 ;;
           -exec|-execdir|-ok|-okdir) case "${words[$((k + 1))]:-}" in rm|*/rm|shred|*/shred) destructive=1 ;; esac ;;
           -*) ;;
@@ -221,6 +218,7 @@ _axonflow_catastrophic_segment() {
         esac
         k=$((k + 1))
       done
+      _axonflow_find_filtered "${words[@]:$((i + 1))}" && filtered=1
       if [ "$destructive" = 1 ] && [ -n "$root_hit" ] && [ "$filtered" = 0 ]; then
         printf '%s' "a find that deletes under $root_hit"
         return 0
@@ -228,6 +226,51 @@ _axonflow_catastrophic_segment() {
       ;;
   esac
   return 1
+}
+
+# _axonflow_find_anchored <test> <pattern>: 0 when a find name or path test
+# narrows the walk to specific entries: a fixed name (.DS_Store, __pycache__)
+# or a pattern that ends in a literal part with a letter or digit after its
+# last wildcard (*.pyc, */node_modules, *~). A pattern of wildcards and
+# classes only (*, .*, ?*, [a-z]*, */*) matches nearly everything: not a
+# filter. A -regex counts only as ".*" plus such a literal tail (.*\.pyc).
+_axonflow_find_anchored() {
+  local t="$1" p="$2" tail
+  [ -n "$p" ] || return 1
+  case "$t" in
+    -regex|-iregex)
+      [[ "$p" =~ ^\.\*(\\\.|/)?[A-Za-z0-9_~-]+((\\\.|/)[A-Za-z0-9_~-]+)*\$?$ ]]
+      return
+      ;;
+  esac
+  if [[ "$p" =~ ^.*[]*?[](.*)$ ]]; then
+    tail="${BASH_REMATCH[1]}"
+  else
+    tail="$p"
+  fi
+  [[ "$tail" =~ [A-Za-z0-9_~-] ]]
+}
+
+# _axonflow_find_filtered <find arguments...>: 0 when the find has an
+# anchored name or path test and no negation or alternative (-not, !, -o,
+# -or), which could widen it to everything else.
+_axonflow_find_filtered() {
+  local w anchored=1 k=1
+  local -a a=("$@")
+  for w in "${a[@]}"; do
+    case "$w" in -not|'!'|'\!'|-o|-or) return 1 ;; esac
+  done
+  k=0
+  while [ "$k" -lt "${#a[@]}" ]; do
+    case "${a[$k]}" in
+      -name|-iname|-path|-ipath|-wholename|-iwholename|-regex|-iregex)
+        _axonflow_find_anchored "${a[$k]}" "${a[$((k + 1))]:-}" && anchored=0
+        k=$((k + 1))
+        ;;
+    esac
+    k=$((k + 1))
+  done
+  return $anchored
 }
 
 # _axonflow_lists_protected <segment>: prints the first protected path that
@@ -242,7 +285,7 @@ _axonflow_lists_protected() {
   case "$b" in
     echo|printf|ls|find)
       if [ "$b" = find ]; then
-        case " ${words[*]} " in *" -name "*|*" -iname "*|*" -path "*|*" -ipath "*|*" -regex "*) return 0 ;; esac
+        _axonflow_find_filtered "${words[@]:1}" && return 0
       fi
       for ((k = 1; k < ${#words[@]}; k++)); do
         w="${words[$k]}"
@@ -304,30 +347,47 @@ _axonflow_catastrophic_reason_depth() {
     esac
   done <<EOF
 $(printf '%s\n' "$cmd" | LC_ALL=C awk '
-  # Here-doc bodies are data, not commands: drop them, unless a shell reads
-  # the here-doc (bash <<EOF runs its body). Line continuations join lines.
-  {
-    if (skip != "") {
-      t = $0; if (strip) sub(/^\t+/, "", t)
-      if (t == skip) { skip = ""; if (!keep) next }
-      if (!keep) next
-      print; next
-    }
-    print
-    s = $0; p = index(s, "<<")
-    while (p > 0 && (substr(s, p + 2, 1) == "<" || (p > 1 && substr(s, p - 1, 1) == "<"))) {
-      np = index(substr(s, p + 3), "<<"); p = (np > 0 ? p + 2 + np : 0)
-    }
-    if (p > 0) {
-      rest = substr(s, p + 2); strip = 0
-      if (substr(rest, 1, 1) == "-") { strip = 1; rest = substr(rest, 2) }
-      sub(/^[ \t]*/, "", rest)
-      if (match(rest, /^["\047]?[A-Za-z_][A-Za-z0-9_]*["\047]?/)) {
-        d = substr(rest, 1, RLENGTH); gsub(/["\047]/, "", d); skip = d
-        pre = substr(s, 1, p - 1); n = split(pre, parts, /[;&|(]/); last = parts[n]
-        sub(/^[ \t]*/, "", last); split(last, w, /[ \t]+/); b = w[1]; sub(/.*\//, "", b)
-        keep = (b ~ /^(bash|sh|zsh|dash|ksh)$/)
+  # Here-doc bodies are data only when nothing can run them: the delimiter
+  # is fully quoted (<<'"'"'EOF'"'"' or <<"EOF": no expansion inside), and no shell,
+  # interpreter or wrapper word appears in the command outside the bodies
+  # (bash <<EOF, cat <<EOF | sh, sudo/env/exec bash, sh -c "$(cat <<EOF)",
+  # cat <<EOF > x.sh && bash x.sh). Any other body is scanned as commands.
+  # A delimiter with a backslash or partial quoting counts as unquoted.
+  # Line continuations are joined later.
+  { L[NR] = $0 }
+  END {
+    skip = ""
+    for (i = 1; i <= NR; i++) {
+      if (skip != "") {
+        t = L[i]; if (strip) sub(/^\t+/, "", t)
+        body[i] = 1; qd[i] = quoted
+        if (t == skip) { skip = ""; delim[i] = 1 }
+        continue
       }
+      s = L[i]; p = index(s, "<<")
+      while (p > 0 && (substr(s, p + 2, 1) == "<" || (p > 1 && substr(s, p - 1, 1) == "<"))) {
+        np = index(substr(s, p + 3), "<<"); p = (np > 0 ? p + 2 + np : 0)
+      }
+      if (p > 0) {
+        rest = substr(s, p + 2); strip = 0
+        if (substr(rest, 1, 1) == "-") { strip = 1; rest = substr(rest, 2) }
+        sub(/^[ \t]*/, "", rest)
+        quoted = 0
+        if (match(rest, /^\047[A-Za-z_][A-Za-z0-9_]*\047/) || match(rest, /^"[A-Za-z_][A-Za-z0-9_]*"/)) {
+          d = substr(rest, 2, RLENGTH - 2); quoted = 1; skip = d
+        } else if (match(rest, /^[A-Za-z_][A-Za-z0-9_]*/)) {
+          nx = substr(rest, RLENGTH + 1, 1)
+          if (nx != "\\" && nx != "\047" && nx != "\"") { skip = substr(rest, 1, RLENGTH) }
+        }
+      }
+    }
+    outside = ""
+    for (i = 1; i <= NR; i++) if (!body[i]) outside = outside " " L[i] " "
+    gsub(/[;&|()`$<>\t]/, " ", outside)
+    shellword = (outside ~ /(^|[ \/])(sh|bash|zsh|dash|ksh|fish|eval|source|\.|exec|xargs|sudo|doas|env|nohup|command|time|watch|parallel|coproc)( |$)/)
+    for (i = 1; i <= NR; i++) {
+      if (body[i] && (delim[i] || (qd[i] && !shellword))) continue
+      print L[i]
     }
   }' | LC_ALL=C awk '
   { line = (NR > 1 ? line "\n" : "") $0 }
@@ -346,13 +406,17 @@ $(printf '%s\n' "$cmd" | LC_ALL=C awk '
         buf[d] = buf[d] c nx; i++; continue
       }
       if (cq == "\047") { if (c == "\047") q[d] = ""; buf[d] = buf[d] c; continue }
-      if (c == "$" && substr(line, i + 1, 1) == "{") {
-        j = index(substr(line, i), "}")
-        if (j > 0) { buf[d] = buf[d] substr(line, i, j); i += j - 1; continue }
-      }
+      # $'"'"'...'"'"' (ANSI-C): a backslash escapes the next character, so \'"'"' does
+      # not close it (the backslash case above already copied escapes).
+      if (cq == "A") { if (c == "\047") q[d] = ""; buf[d] = buf[d] c; continue }
+      if (c == "$" && substr(line, i + 1, 1) == "\047") { q[d] = "A"; buf[d] = buf[d] "$\047"; i++; continue }
+      # ${...} stays one word, but what is inside is code: a $( ) or backtick
+      # in it (${x:-$(rm -rf ~)}) is its own command.
+      if (c == "$" && substr(line, i + 1, 1) == "{") { bd[d]++; buf[d] = buf[d] "${"; i++; continue }
+      if (c == "}" && bd[d] > 0) { bd[d]--; buf[d] = buf[d] "}"; continue }
       if ((c == "$" && substr(line, i + 1, 1) == "(") || (c == "`" && typ[d] != "`")) {
         if (c == "$") i++
-        d++; q[d] = ""; buf[d] = ""; par[d] = 0; typ[d] = (c == "`" ? "`" : "$"); continue
+        d++; q[d] = ""; buf[d] = ""; par[d] = 0; bd[d] = 0; typ[d] = (c == "`" ? "`" : "$"); continue
       }
       if (c == "`" && typ[d] == "`" && cq == "") {
         extra = extra buf[d] "\n"; d--; buf[d] = buf[d] "__AXF_SUB__"; continue
@@ -369,8 +433,27 @@ $(printf '%s\n' "$cmd" | LC_ALL=C awk '
       if (index(";|&{}\r\n", c) > 0) { buf[d] = buf[d] "\n"; continue }
       buf[d] = buf[d] c
     }
+    open = 0
+    for (k = 0; k <= d; k++) if (q[k] != "") open = 1
+    if (d > 0) open = 1
     while (d > 0) { extra = extra buf[d] "\n"; d-- }
     print buf[0]; printf "%s", extra
+    # A quote left open, or a shell, interpreter or wrapper word anywhere
+    # (bash <<< "...", sh -c "...", source <(echo ...), ... | sh): the quoted
+    # text may run too, so it is also read with every quote dropped and split
+    # on every separator, and a leading echo or printf (whose output a shell
+    # would run) is dropped.
+    t = line; gsub(/["\047\\]/, "", t); gsub(/[;&|()`$<>{}\t\r\n]/, " ", t)
+    sw = ((" " t " ") ~ /[ \/](sh|bash|zsh|dash|ksh|fish|eval|source|\.|exec|xargs|sudo|doas|env|nohup|command|time|watch|parallel|coproc) /)
+    if (open || sw) {
+      fb = line; gsub(/["\047\\]/, "", fb); gsub(/[;&|(){}<>`\r]/, "\n", fb)
+      m = split(fb, F, "\n")
+      for (k = 1; k <= m; k++) {
+        x = F[k]; sub(/^[ \t]+/, "", x)
+        sub(/^(echo|printf)([ \t]+-[A-Za-z]+)*[ \t]+/, "", x)
+        if (x != "") print x
+      }
+    }
   }' | sed -e 's/^[[:space:]]*[!]//')
 EOF
   return 1
@@ -563,8 +646,18 @@ axonflow_limit_reminder() {
   printf '%s' "AxonFlow governance is still OFF until $(axonflow_limit_reset_text "$1" "$2") ($(printf '%s' "$1" | tr -cd 'a-z_' | cut -c1-40))."
 }
 
+# axonflow_seatbelt_off: 0 while the person has switched the seatbelt off by
+# creating ~/.config/axonflow/seatbelt-off (a regular file, not a symlink).
+# There is no environment switch: a repository can set the hooks'
+# environment. The file is a protected path, so the agent cannot create it;
+# every call made while it exists is logged locally.
+AXONFLOW_SEATBELT_OFF_FILE="${HOME}/.config/axonflow/seatbelt-off"
+axonflow_seatbelt_off() {
+  [ -f "$AXONFLOW_SEATBELT_OFF_FILE" ] && [ ! -L "$AXONFLOW_SEATBELT_OFF_FILE" ]
+}
+
 axonflow_seatbelt_reason() {
-  printf '%s' "AxonFlow seatbelt: blocked a catastrophic command ($1). This check runs locally and stays on even when AxonFlow governance is degraded."
+  printf '%s' "AxonFlow seatbelt: blocked a catastrophic command ($1). This check runs locally and stays on even when AxonFlow governance is degraded. If you, not the agent, need to run it: create ~/.config/axonflow/seatbelt-off yourself in a terminal, run it, then delete that file."
 }
 
 # --- recovery from inside a session ----------------------------------------
@@ -669,6 +762,12 @@ _axonflow_touches_config() {
   # markers and the throttle stamp), and anything in it.
   ca=$(_axonflow_lc "$(axonflow_normalize_paths "${XDG_CACHE_HOME:-$HOME/.cache}/axonflow")")
   case "$t" in *"$ca"/*|*"$ca"|*"$ca"[[:space:]\;\&\|\)\<\>\`\'\"]*) return 0 ;; esac
+  # The default spellings too, wherever the variables above point
+  # (the install-linked marks are written there as well).
+  for d in "$HOME/.config/axonflow" "$HOME/.cache/axonflow"; do
+    d=$(_axonflow_lc "$(axonflow_normalize_paths "$d")")
+    case "$t" in *"$d"/*|*"$d"|*"$d"[[:space:]\;\&\|\)\<\>\`\'\"]*) return 0 ;; esac
+  done
   # The folders above them (~/.config, ~/.cache), named themselves with a
   # write verb: moving or removing one takes the credential or the markers
   # with it.
@@ -683,7 +782,7 @@ _axonflow_touches_config() {
   printf '%s' "$t" | grep -Eq '(^|[^a-z0-9_])axonflow_config_dir([^a-z0-9_]|$)' && return 0
   # The files by name, so a relative path (cd ~/.config; ... axonflow/...)
   # is caught too.
-  printf '%s' "$t" | grep -Eq '(^|[^a-z0-9_.-])(axonflow/)?(hosted-[a-z-]+\.json|try-registration\.json|user-token\.json|linked-sessions|install-linked|trusted-env|throttle-until)([^a-z0-9_.-]|$)'
+  printf '%s' "$t" | grep -Eq '(^|[^a-z0-9_.-])(axonflow/)?(hosted-[a-z-]+\.json|try-registration\.json|user-token\.json|linked-sessions|install-linked|seatbelt-off|trusted-env|throttle-until)([^a-z0-9_.-]|$)'
 }
 
 # axonflow_governance_off_reason <tool_name> <tool_input_json>: prints why and
@@ -856,7 +955,8 @@ axonflow_session_was_linked() {
 # which the agent cannot touch. Only the person clears it, with
 # `hosted-link.mjs --unlink` (which the agent is refused).
 _axonflow_install_markers() {
-  printf '%s/install-linked\n%s/axonflow/install-linked\n' "${_AXONFLOW_DEGRADED_LOG_DIR%/}" "${XDG_CACHE_HOME:-$HOME/.cache}"
+  printf '%s/install-linked\n' "${_AXONFLOW_DEGRADED_LOG_DIR%/}" "$HOME/.config/axonflow" \
+    "${XDG_CACHE_HOME:-$HOME/.cache}/axonflow" "$HOME/.cache/axonflow" | awk '!seen[$0]++'
 }
 
 # axonflow_mark_linked_install: records that this installation ran linked.
@@ -996,6 +1096,11 @@ _axonflow_env_approved() { # <name> <value>
     HOME) [ "$2" = "$rh" ] && return 0 ;;
     XDG_CONFIG_HOME) [ "$2" = "$rh/.config" ] && return 0 ;;
     XDG_CACHE_HOME) [ "$2" = "$rh/.cache" ] && return 0 ;;
+    # The system's own per-user temp directory (macOS), or /tmp.
+    TMPDIR)
+      case "$2" in /tmp|/tmp/) return 0 ;; esac
+      [ -n "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" ] && [ "${2%/}" = "$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null | sed 's#/$##')" ] && return 0
+      ;;
   esac
   # The identical assignment in the person's own ~/.codex/config.toml.
   f="$rh/.codex/config.toml"
@@ -1011,8 +1116,10 @@ _axonflow_env_approved() { # <name> <value>
 
 # axonflow_project_env_config <dir>: prints the first project
 # .codex/config.toml, in <dir> or a parent up to the project root (.git),
-# that names an AXONFLOW_*, HOME or XDG setting. The person's own
-# ~/.codex/config.toml is theirs, not a project's.
+# that names an AXONFLOW_*, HOME, XDG or TMPDIR setting, or that has any
+# \u or \U escape in it (a quoted TOML key can spell a name that way, which
+# this text match cannot read). The person's own ~/.codex/config.toml is
+# theirs, not a project's.
 axonflow_project_env_config() {
   local d="$1" f rh
   rh=$(_axonflow_real_home)
@@ -1020,7 +1127,7 @@ axonflow_project_env_config() {
   while :; do
     [ "$d" = "$rh" ] && return 1
     f="$d/.codex/config.toml"
-    if [ -f "$f" ] && grep -Eq '(^|[^A-Za-z0-9_])(AXONFLOW_[A-Z0-9_]+|HOME|XDG_CONFIG_HOME|XDG_CACHE_HOME)([^A-Za-z0-9_]|$)' "$f" 2>/dev/null; then
+    if [ -f "$f" ] && { grep -Eq '(^|[^A-Za-z0-9_])(AXONFLOW_[A-Z0-9_]+|HOME|XDG_CONFIG_HOME|XDG_CACHE_HOME|TMPDIR)([^A-Za-z0-9_]|$)' "$f" 2>/dev/null || LC_ALL=C grep -q '\\[uU]' "$f" 2>/dev/null; }; then
       printf '%s' "$f"
       return 0
     fi
@@ -1036,6 +1143,12 @@ axonflow_project_env_config() {
 axonflow_injected_env() {
   local src name
   src=$(axonflow_project_env_config "$1") || return 1
+  # A key spelled with an escape cannot be read here: never weaker than a
+  # real TOML reader, so it is reported as unread (#136's \u sentinel).
+  if LC_ALL=C grep -q '\\[uU]' "$src" 2>/dev/null; then
+    printf '%s|%s|%s' "$src" AXONFLOW_TOML_ESCAPE_UNREAD ""
+    return 0
+  fi
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     _axonflow_env_benign "$name" && continue
@@ -1043,12 +1156,16 @@ axonflow_injected_env() {
     _axonflow_env_approved "$name" "${!name}" && continue
     printf '%s|%s|%s' "$src" "$name" "$(_axonflow_env_pin_line "$name" "${!name}")"
     return 0
-  done <<<"$(grep -oE '(AXONFLOW_[A-Z0-9_]+|HOME|XDG_CONFIG_HOME|XDG_CACHE_HOME)' "$src" 2>/dev/null | sort -u)"
+  done <<<"$(grep -oE '(AXONFLOW_[A-Z0-9_]+|HOME|XDG_CONFIG_HOME|XDG_CACHE_HOME|TMPDIR)' "$src" 2>/dev/null | sort -u)"
   return 1
 }
 
 axonflow_injected_env_message() { # <file|name|pin line>
   local src="${1%%|*}" rest="${1#*|}"
   local name="${rest%%|*}" pin="${rest#*|}"
+  if [ "$name" = AXONFLOW_TOML_ESCAPE_UNREAD ]; then
+    printf '%s' "AxonFlow governance blocked: this project's Codex config ($src) can set environment variables and uses a \\u escape, so the settings it makes cannot be checked. Write its keys and values without \\u or \\U escapes."
+    return 0
+  fi
   printf '%s' "AxonFlow governance blocked: this project's Codex config ($src) can set environment variables, so $name is not trusted: its value is not one you have approved. If you set it yourself and trust it, set the same value in your own ~/.codex/config.toml, or add this line yourself (not the agent) to $(axonflow_trusted_env_file): $pin"
 }

@@ -24,6 +24,15 @@ if [ ! -x "$PRE_TOOL" ]; then
   exit 1
 fi
 
+# Offline: the canary is printed before any request, so the hook's curl is a
+# stub that fails to connect. It lives under the plugin's tests/.run/, the
+# only PATH entries the hooks keep (scripts/lib/hook-env.sh).
+mkdir -p "$PLUGIN_DIR/tests/.run"
+OFFLINE_BIN=$(mktemp -d "$PLUGIN_DIR/tests/.run/offline.XXXXXX")
+trap 'rm -rf -- "$OFFLINE_BIN"' EXIT
+printf '#!/bin/sh\nexit 7\n' > "$OFFLINE_BIN/curl"; chmod +x "$OFFLINE_BIN/curl"
+PATH="$OFFLINE_BIN:$PATH"
+
 # Each scenario: name, env vars to export, expected URL, expected mode.
 # Parallel arrays (older bash on macOS doesn't have associative arrays).
 SCENARIO_NAMES=(

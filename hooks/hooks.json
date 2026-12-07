@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./scripts/session-start.sh",
+            "command": "/bin/bash -p ./scripts/session-start.sh",
             "timeout": 15
           }
         ]
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./scripts/pre-tool-check.sh",
+            "command": "/bin/bash -p ./scripts/pre-tool-check.sh",
             "timeout": 15
           }
         ]
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./scripts/post-tool-audit.sh",
+            "command": "/bin/bash -p ./scripts/post-tool-audit.sh",
             "timeout": 15
           }
         ]

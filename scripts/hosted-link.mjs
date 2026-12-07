@@ -56,8 +56,9 @@ async function main() {
   // once this installation ran linked, a missing credential blocks every
   // tool call. Unlinking on purpose is the person's step, run here.
   const cacheDir = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'axonflow');
-  const markers = [join(configDir, 'install-linked'), join(cacheDir, 'install-linked'),
-    join(configDir, 'linked-sessions'), join(cacheDir, 'linked-sessions')];
+  const defaults = [join(homedir(), '.config', 'axonflow'), join(homedir(), '.cache', 'axonflow')];
+  const markers = [...new Set([configDir, cacheDir, ...defaults])]
+    .flatMap((d) => [join(d, 'install-linked'), join(d, 'linked-sessions')]);
   if (unlink) {
     if (args.length !== 1) throw new Error('--unlink takes no other option');
     for (const target of [destination, ...markers]) rmSync(target, { recursive: true, force: true });

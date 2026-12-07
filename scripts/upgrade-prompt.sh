@@ -326,7 +326,7 @@ axonflow_handle_envelope_text() {
   local text="$1" tmp rc
   [ -n "$text" ] || return 1
   echo "$text" | jq -e 'type == "object" and has("limit_type")' >/dev/null 2>&1 || return 1
-  tmp=$(mktemp) || return 1
+  tmp=$(mktemp "${TMPDIR:-/tmp}/axonflow.XXXXXXXXXX") || return 1
   printf '%s' "$text" >"$tmp"
   axonflow_handle_envelope_response "429" "$tmp" "/dev/null"
   rc=$?

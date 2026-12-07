@@ -9,6 +9,13 @@
 # The session is marked as warned, so the first tool call does not repeat it
 # (scripts/lib/degraded-mode.sh). Prints nothing when governance is normal.
 
+# Fixed PATH, no BASH_ENV: before anything else runs (scripts/lib/hook-env.sh).
+_AXF_HOOK_DIR="${0%/*}"
+[ "$_AXF_HOOK_DIR" = "$0" ] && _AXF_HOOK_DIR=.
+[ -f "${_AXF_HOOK_DIR}/lib/hook-env.sh" ] || exit 0
+# shellcheck disable=SC1091
+. "${_AXF_HOOK_DIR}/lib/hook-env.sh"
+
 command -v jq >/dev/null 2>&1 || exit 0
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ] || exit 0

@@ -8,6 +8,13 @@
 # This script is best-effort: failures never block tool execution.
 # Codex PostToolUse always exits 0 — never blocks.
 
+# Fixed PATH, no BASH_ENV: before anything else runs (scripts/lib/hook-env.sh).
+_AXF_HOOK_DIR="${0%/*}"
+[ "$_AXF_HOOK_DIR" = "$0" ] && _AXF_HOOK_DIR=.
+[ -f "${_AXF_HOOK_DIR}/lib/hook-env.sh" ] || exit 0
+# shellcheck disable=SC1091
+. "${_AXF_HOOK_DIR}/lib/hook-env.sh"
+
 # Fail-open: if jq/curl not available, exit silently
 if ! command -v jq &>/dev/null || ! command -v curl &>/dev/null; then
   exit 0
@@ -46,7 +53,7 @@ case "$ENDPOINT" in
   https://try.getaxonflow.com|https://try-staging.getaxonflow.com) AXONFLOW_MODE="community-saas" ;;
 esac
 export AXONFLOW_MODE
-REQUEST_TIMEOUT_SECONDS="${AXONFLOW_TIMEOUT_SECONDS:-5}"
+REQUEST_TIMEOUT_SECONDS=$(axonflow_clamp_timeout "${AXONFLOW_TIMEOUT_SECONDS:-}" 5)
 
 # Bootstrap the Community-SaaS credential if needed. No-op in self-hosted mode.
 # Pre-tool-check ran first and likely already wrote the registration file; this
@@ -225,8 +232,8 @@ case "$TOOL_NAME" in
 esac
 
 if [ -n "$OUTPUT_TEXT" ] && [ "$OUTPUT_TEXT" != "null" ]; then
-  SCAN_BODY=$(mktemp)
-  SCAN_HEADERS=$(mktemp)
+  SCAN_BODY=$(axonflow_mktemp 2>/dev/null) || exit 0
+  SCAN_HEADERS=$(axonflow_mktemp 2>/dev/null) || exit 0
   trap 'rm -f "$SCAN_BODY" "$SCAN_HEADERS"' EXIT
   SCAN_HTTP=$(curl -sS --max-time "$REQUEST_TIMEOUT_SECONDS" \
     -D "$SCAN_HEADERS" -o "$SCAN_BODY" -w '%{http_code}' \

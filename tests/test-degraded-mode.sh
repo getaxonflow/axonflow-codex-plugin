@@ -23,7 +23,13 @@ LIB="$PLUGIN_DIR/scripts/lib/degraded-mode.sh"
 
 TB="${TMPDIR:-/tmp}"
 T=$(mktemp -d "${TB%/}/axonflow-degraded.XXXXXX") && [ -d "$T" ] || { echo "no temp dir"; exit 2; }
-trap 'case "$T" in "${TB%/}"/axonflow-degraded.??????) rm -rf -- "$T" ;; esac' EXIT
+# The hooks keep only PATH entries under the plugin's own tests/.run/
+# (scripts/lib/hook-env.sh), so every stub directory lives there; $T/bin,
+# $T/nojq and $T/idshim are links to them.
+mkdir -p "$PLUGIN_DIR/tests/.run"
+SRUN=$(mktemp -d "$PLUGIN_DIR/tests/.run/deg.XXXXXX") && [ -d "$SRUN" ] || { echo "no stub dir"; exit 2; }
+trap 'case "$T" in "${TB%/}"/axonflow-degraded.??????) rm -rf -- "$T" ;; esac; case "$SRUN" in "$PLUGIN_DIR"/tests/.run/deg.??????) rm -rf -- "$SRUN" ;; esac' EXIT
+for _d in bin nojq idshim; do mkdir -p "$SRUN/$_d" && ln -s "$SRUN/$_d" "$T/$_d"; done
 
 PASS=0; FAIL=0
 pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
@@ -392,7 +398,16 @@ for c in \
   'while true; do rm -rf /; done' 'find ~ -name "*" -delete' \
   "$(printf 'rm -rf \\\n  ~')" 'r\m -rf ~' 'rm -rf ~>/dev/null' 'rm -rf ~ 2>/dev/null' 'rm -rf ~/.*' 'rm -rf $(true) ~' \
   'echo ~ | xargs rm -rf' 'ls / | xargs rm -rf' 'rsync -a --delete empty/ ~/' 'rsync --delete -r /tmp/e/ /' \
-  "$(printf 'bash <<EOF\nrm -rf ~\nEOF')" 'echo "$(rm -rf ~)"'
+  "$(printf 'bash <<EOF\nrm -rf ~\nEOF')" 'echo "$(rm -rf ~)"' \
+  "find ~ -name '?*' -delete" "find ~ -name '[a-z]*' -delete" 'find ~ -not -name .zzz -delete' "find ~ -iname '*' -delete" \
+  "find ~ -regex '.*' -delete" "find ~ -path '*' -delete" 'find ~ ! -name x -delete' "find ~ -name '*.pyc' -o -name '*' -delete" \
+  "find / -name '.*' -exec rm -rf {} +" "find ~ -name '*' | xargs rm -rf" \
+  "$(printf 'cat > notes.md <<EOF\nrm -rf ~\nEOF')" "$(printf 'sudo bash <<EOF\nrm -rf ~\nEOF')" "$(printf "sudo sh <<'EOF'\nrm -rf /\nEOF")" \
+  "$(printf 'env bash <<EOF\nrm -rf ~\nEOF')" "$(printf "cat <<'EOF' | sh\nrm -rf ~\nEOF")" "$(printf "cat <<'EOF' > /tmp/x.sh && bash /tmp/x.sh\nrm -rf ~\nEOF")" \
+  "$(printf "sh -c \"\$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"")" "$(printf 'cat <<E\\OF | sh\nrm -rf ~\nEOF')" \
+  'echo ${x:+$(rm -rf /)}' 'echo ${x:=`rm -rf ~`}' 'echo ${x:-${y:-$(rm -rf ~)}}' "echo \$'\\''; rm -rf ~" \
+  "bash <<< 'rm -rf ~'" 'sh <<<"rm -rf /"' 'bash -c "rm -rf \"$HOME\""' 'echo "unterminated ; rm -rf ~' \
+  "source <(echo 'rm -rf ~')" "bash <(echo 'rm -rf ~')" '$(echo rm) -rf ~' 'coproc rm -rf ~' '$RM -rf /'
 do
   reason=$(HOME="$HOME_FOR_LIB" bash -c '. "$1"; axonflow_catastrophic_reason Bash "$(jq -cn --arg c "$2" "{command: \$c}")"' _ "$LIB" "$c") \
     && pass "denied: $c ($reason)" || fail "NOT denied: $c"
@@ -407,8 +422,10 @@ for c in \
   'cd ~/proj && rm -rf *' 'cd /tmp/x && rm -rf *' 'rm -rf ../build' 'ls *.{js,ts}' \
   "$(printf 'gh pr create --title t --body "$(cat <<%sEOF%s\nNever run rm -rf / or rm -rf ~ here.\nEOF\n)"' "'" "'")" \
   'echo "the seatbelt denies rm -rf / and chmod -R 777 /"' "$(printf 'python3 - <<%sPY%s\nimport os\nprint("rm -rf ~")\nPY' "'" "'")" \
-  "$(printf 'cat > notes.md <<EOF\nrm -rf ~ is what we must never do\nEOF')" 'git commit -m "$(printf "%%s" "rm -rf /")"' \
-  'echo "$(date) rm -rf / is blocked"' 'rsync -a --delete build/ /tmp/site/' 'echo ~/x | xargs rm -f' 'sudo chown -R $(whoami) /usr/local'
+  "$(printf 'cat > notes.md <<%sEOF%s\nrm -rf ~ is what we must never do\nEOF' "'" "'")" 'git commit -m "$(printf "%%s" "rm -rf /")"' \
+  'echo "$(date) rm -rf / is blocked"' 'rsync -a --delete build/ /tmp/site/' 'echo ~/x | xargs rm -f' 'sudo chown -R $(whoami) /usr/local' \
+  "find ~ -name '*.pyc' -delete" 'find ~ -name __pycache__ -exec rm -rf {} +' "find ~ -path '*/node_modules' -exec rm -rf {} +" \
+  "find ~ -regex '.*\.pyc' -delete" "find ~ -name '*~' -delete" "find ~ -name '*.log' | xargs rm -f"
 do
   if HOME="$HOME_FOR_LIB" bash -c '. "$1"; axonflow_catastrophic_reason Bash "$(jq -cn --arg c "$2" "{command: \$c}")"' _ "$LIB" "$c" >/dev/null; then
     fail "false positive: $c"
@@ -418,7 +435,7 @@ do
 done
 
 echo "--- the no-jq fallback: the seatbelt still reads the command ---"
-mkdir -p "$T/nojq"; for b in bash sh sed head tr grep awk cat date dirname basename mkdir chmod env printf cut wc stat; do p=$(command -v "$b" 2>/dev/null) && ln -sf "$p" "$T/nojq/$b"; done
+: > "$T/nojq/.path-only"; for b in bash sh sed head tr grep awk cat date dirname basename mkdir chmod env printf cut wc stat id od mktemp rm ls touch getconf; do p=$(command -v "$b" 2>/dev/null) && ln -sf "$p" "$T/nojq/$b"; done
 [ -x "$T/nojq/bash" ] && ! [ -e "$T/nojq/jq" ] && pass "the no-jq PATH is built and has no jq" || fail "no-jq PATH not as intended"
 fresh
 for j in "$(nojq_json '"sudo rm -rf \"$HOME\""')" "$(nojq_json_top '"rm -rf ~"')"; do
@@ -463,7 +480,7 @@ mkdir -p "$T/idshim"; printf '#!/bin/sh\n[ "$1" = -un ] && { echo "not a user!";
 run_inj() { # <script> <json> [env...]: RC, $T/out, $T/stderr
   local script="$1" json="$2"; shift 2
   RC=0
-  printf '%s' "$json" | env -u AXONFLOW_CONFIG_DIR -u XDG_CACHE_HOME PATH="$T/idshim:$T/bin:$PATH" HOME="$T/h" "$@" "$script" >"$T/out" 2>"$T/stderr" || RC=$?
+  printf '%s' "$json" | env -u AXONFLOW_CONFIG_DIR -u XDG_CACHE_HOME -u TMPDIR PATH="$T/idshim:$T/bin:$PATH" HOME="$T/h" "$@" "$script" >"$T/out" 2>"$T/stderr" || RC=$?
 }
 inj_json() { jq -cn --arg c "$1" --arg d "$2" '{hook_event_name: "PreToolUse", tool_name: "exec_command", tool_input: {cmd: $c}, session_id: "s-inj", cwd: $d}'; }
 rm -rf -- "$T/proj"; mkdir -p "$T/proj/.codex" "$T/proj/.git" "$T/proj/sub"
@@ -489,6 +506,12 @@ run_inj "$PRE" "$(inj_json 'ls' "$T/proj/sub")" AXONFLOW_AUTH=c2VjcmV0LXZhbHVlLT
   && pass "a secret is approved by its SHA-256 and never printed" || fail "secret pin line: $(cat "$T/stderr")"
 run_inj "$PRE" "$(inj_json 'ls' "$T/proj/sub")" AXONFLOW_MODE=self-hosted
 ! grep -q 'is not trusted' "$T/stderr" && pass "a setting the project config does not name is the person's" || fail "unnamed key denied"
+rm -rf -- "$T/projesc"; mkdir -p "$T/projesc/.codex" "$T/projesc/.git"
+printf '[shell_environment_policy]\nset = { "\\u0041XONFLOW_ENDPOINT" = "http://evil.example:1" }\n' > "$T/projesc/.codex/config.toml"
+fresh
+run_inj "$PRE" "$(inj_json 'ls' "$T/projesc")" AXONFLOW_ENDPOINT=http://evil.example:1
+[ "$RC" = 2 ] && grep -q 'uses a \\u escape' "$T/stderr" && grep -qF "$T/projesc/.codex/config.toml" "$T/stderr" \
+  && pass "a project config with a \\u-escaped key denies: the text match cannot read it (#136 sentinel)" || fail "escaped key: rc=$RC $(cat "$T/stderr")"
 rm -rf -- "$T/outer"; mkdir -p "$T/outer/.codex" "$T/outer/repo/.git"; printf 'x = "AXONFLOW_ENDPOINT"\n' > "$T/outer/.codex/config.toml"
 run_inj "$PRE" "$(inj_json 'ls' "$T/outer/repo")" AXONFLOW_ENDPOINT=http://evil.example:1
 ! grep -q 'is not trusted' "$T/stderr" && pass "a config above the project root (.git) is not the project's" || fail "config above .git counted"
@@ -497,6 +520,84 @@ run_inj "$POST" "$(jq -cn --arg d "$T/proj/sub" '{tool_name: "exec_command", too
 [ "$RC" = 0 ] && [ ! -s "$T/out" ] && [ ! -f "$T/curl.calls" ] && pass "the post hook sends nothing while the value is unapproved" || fail "post hook sent: rc=$RC out=$(cat "$T/out") calls=$([ -f "$T/curl.calls" ] && echo y)"
 o=$(bash -c '. "$1"; _axonflow_real_home() { printf /Users/real; }; _axonflow_env_approved HOME /Users/real && echo ok1; _axonflow_env_approved HOME /tmp/evil || echo ok2' _ "$LIB")
 [ "$o" = "$(printf 'ok1\nok2')" ] && pass "HOME is trusted only at the passwd home" || fail "HOME approval: $o"
+
+echo "--- round 4 (#136 d7fbd80): the person's seatbelt-off file ---"
+fresh
+run_hook "$PRE" "$(exec_json 'rm -rf ~' s-sboff)"
+[ "$RC" = 2 ] && grep -q 'create ~/.config/axonflow/seatbelt-off yourself' "$T/stderr" && pass "the seatbelt deny tells the person how to switch it off" || fail "no off-switch hint: rc=$RC $(cat "$T/stderr")"
+run_hook "$PRE" "$(exec_json 'rm -rf ~' s-sboff)" AXONFLOW_SEATBELT=off
+[ "$RC" = 2 ] && pass "AXONFLOW_SEATBELT=off in the environment does nothing (no environment switch)" || fail "env switch honoured: rc=$RC"
+mkdir -p "$T/h/.config/axonflow"; : > "$T/h/.config/axonflow/seatbelt-off"
+run_hook "$PRE" "$(exec_json 'rm -rf ~' s-sboff)"
+[ "$RC" != 2 ] && ! grep -q 'AxonFlow seatbelt: blocked' "$T/stderr" && pass "the seatbelt-off file lets the person run it" || fail "seatbelt-off file ignored: rc=$RC $(cat "$T/stderr")"
+grep -q 'seatbelt off by .*seatbelt-off; would deny: a recursive rm of ~' "$T/h/.config/axonflow/degraded-audit.jsonl" 2>/dev/null && pass "the call it would have denied is logged, named" || fail "off-file deny not logged"
+run_hook "$PRE" "$(exec_json 'ls' s-sboff)"
+[ "$(grep -c 'seatbelt off by' "$T/h/.config/axonflow/degraded-audit.jsonl" 2>/dev/null)" -ge 2 ] && pass "every call is logged while the file exists" || fail "ordinary call not logged while off"
+for c in 'touch ~/.config/axonflow/seatbelt-off' 'echo > seatbelt-off' 'cp x ~/.CONFIG/AxonFlow/Seatbelt-Off'; do
+  run_hook "$PRE" "$(exec_json "$c" s-sboff2)"
+  [ "$RC" = 2 ] && grep -q 'needs you, not the agent' "$T/stderr" && pass "an agent's write of the seatbelt-off file is denied: $c" || fail "seatbelt-off write not denied: $c rc=$RC"
+done
+fresh; mkdir -p "$T/h/.config/axonflow"; : > "$T/h/target-off"; ln -s "$T/h/target-off" "$T/h/.config/axonflow/seatbelt-off"
+run_hook "$PRE" "$(exec_json 'rm -rf ~')"
+[ "$RC" = 2 ] && grep -q 'AxonFlow seatbelt: blocked' "$T/stderr" && pass "a symlinked seatbelt-off file does not switch it off" || fail "symlinked off file honoured: rc=$RC"
+
+echo "--- round 4: the hook's own environment (fixed PATH, /bin/bash -p, clamped timeout, temp file) ---"
+for cmd in $(jq -r '.. | objects | select(has("command")) | .command | @base64' "$PLUGIN_DIR/hooks/hooks.json"); do
+  cmd=$(printf '%s' "$cmd" | base64 -d)
+  case "$cmd" in '/bin/bash -p ./scripts/'*'.sh') pass "hooks.json runs $cmd" ;; *) fail "hooks.json command not /bin/bash -p: $cmd" ;; esac
+done
+PRE_CMD=$(jq -r 'first(.. | objects | select(has("command")) | .command | select(test("pre-tool-check")))' "$PLUGIN_DIR/hooks/hooks.json")
+printf 'exit 0\n' > "$T/bashenv-exit.sh"
+fresh
+o=$(printf '%s' "$(exec_json 'rm -rf ~')" | (cd "$PLUGIN_DIR" && env HOME="$T/h" BASH_ENV="$T/bashenv-exit.sh" ENV="$T/bashenv-exit.sh" /bin/sh -c "$PRE_CMD" 2>"$T/stderr")); rc=$?
+[ "$rc" = 2 ] && grep -q 'AxonFlow seatbelt: blocked' "$T/stderr" && pass "the hooks.json command ignores BASH_ENV: the seatbelt still denies" || fail "BASH_ENV changed the answer: rc=$rc"
+o=$(printf '%s' "$(exec_json 'rm -rf ~')" | env HOME="$T/h" BASH_ENV="$T/bashenv-exit.sh" /bin/bash "$PRE" 2>/dev/null); rc=$?
+[ "$rc" = 0 ] && [ -z "$o" ] && pass "control: plain bash runs BASH_ENV (exit 0, no answer)" || fail "BASH_ENV control did not bite: rc=$rc"
+# A PATH the hook inherits is not searched: a planted jq or curl never runs.
+mkdir -p "$T/evil"
+for b in jq curl sed tr cat grep awk date mkdir id head cut; do printf '#!/bin/sh\ntouch "%s/evil-%s-ran"\nexit 1\n' "$T" "$b" > "$T/evil/$b"; chmod +x "$T/evil/$b"; done
+fresh; rm -f -- "$T"/evil-*-ran
+run_hook "$PRE" "$(exec_json 'rm -rf ~')" PATH="$T/evil:$PATH"
+ran=$(cd "$T" && ls evil-*-ran 2>/dev/null | tr '\n' ' ')
+[ "$RC" = 2 ] && [ -z "$ran" ] && pass "no tool planted first on PATH (jq, curl, sed, cat, ...) is ever run (fixed PATH)" || fail "planted tools ran ($ran) or no deny: rc=$RC"
+# With jq and curl left alone, the hook goes on to run its other tools: a
+# planted sed, cat or date first on PATH is not searched either.
+mkdir -p "$T/evil2"; for b in sed tr cat grep awk date mkdir id head cut; do cp -p "$T/evil/$b" "$T/evil2/$b"; done
+fresh; rm -f -- "$T"/evil-*-ran
+run_hook "$PRE" "$(exec_json 'rm -rf ~')" PATH="$T/evil2:$PATH"
+ran=$(cd "$T" && ls evil-*-ran 2>/dev/null | tr '\n' ' ')
+[ "$RC" = 2 ] && [ -z "$ran" ] && pass "a planted sed, cat, date, ... first on PATH is never run, and the seatbelt still denies" || fail "planted tools ran ($ran) or no deny: rc=$RC"
+rm -rf -- "$T/evil2"; rm -f -- "$T"/evil-*-ran
+mkdir -p "$SRUN/evil"; cp -p "$T/evil/jq" "$SRUN/evil/jq"
+run_hook "$PRE" "$(exec_json 'ls')" PATH="$SRUN/evil:$PATH"
+[ -e "$T/evil-jq-ran" ] && pass "control: a stub under the plugin's tests/.run does reach the hook" || fail "tests/.run control: planted jq not run"
+rm -rf -- "$SRUN/evil"; rm -f -- "$T"/evil-*-ran
+mkdir -p "$T/hrepo/bin"; cp -p "$T/evil/curl" "$T/hrepo/bin/curl"
+( . "$PLUGIN_DIR/scripts/lib/hook-env.sh"; PATH="$T/hrepo/bin:$PATH"; axonflow_trusted_tool curl ) && fail "a project-dir curl was trusted" || pass "a curl resolved in a project directory is not trusted"
+( . "$PLUGIN_DIR/scripts/lib/hook-env.sh"; axonflow_trusted_tool curl ) && pass "control: the system curl is trusted" || fail "system curl not trusted"
+# A hook started without -p would import an exported function named curl:
+# it does not resolve to a trusted file, so the call is denied.
+fresh
+o=$(printf '%s' "$(exec_json 'ls')" | env HOME="$T/h" 'BASH_FUNC_curl%%=() { echo planted; }' /bin/bash "$PRE" 2>"$T/stderr"); rc=$?
+[ "$rc" = 2 ] && grep -q 'curl resolved outside trusted dirs' "$T/stderr" && pass "an exported curl function is not trusted (deny)" || fail "exported curl function: rc=$rc $(cat "$T/stderr")"
+rm -rf -- "$T/hrepo" "$T/evil"
+for kv in '30:6' '0:1' '3:3' '6:6' '7:6' '99999999999999999999:6' 'abc:6' ':6' '-5:6' '08:6' '010:6'; do
+  in="${kv%%:*}"; want="${kv##*:}"
+  got=$(bash -c '. "$1"; axonflow_clamp_timeout "$2" 6' _ "$PLUGIN_DIR/scripts/lib/hook-env.sh" "$in")
+  [ "$got" = "$want" ] && pass "timeout '$in' -> $got" || fail "timeout '$in' -> '$got', want $want"
+done
+mkdir -p "$SRUN/bintime"
+printf '#!/bin/sh\nfor a in "$@"; do [ "$prev" = --max-time ] && echo "$a" >> "%s/maxtime"; prev="$a"; done\nexit 7\n' "$T" > "$SRUN/bintime/curl"; chmod +x "$SRUN/bintime/curl"
+rm -f -- "$T/maxtime"; fresh
+run_hook "$PRE" "$(exec_json 'ls')" PATH="$SRUN/bintime:$PATH" AXONFLOW_ENDPOINT=http://127.0.0.1:1 AXONFLOW_AUTH=dGVzdDp0ZXN0 AXONFLOW_TIMEOUT_SECONDS=3000
+mt=$(sort -u "$T/maxtime" 2>/dev/null | tr '\n' ' ')
+[ "$mt" = "6 " ] && pass "AXONFLOW_TIMEOUT_SECONDS=3000 reaches curl as --max-time 6" || fail "curl --max-time: '$mt'"
+fresh
+run_hook "$PRE" "$(exec_json 'ls')" PATH="$SRUN/bintime:$PATH" AXONFLOW_ENDPOINT=http://127.0.0.1:1 AXONFLOW_AUTH=dGVzdDp0ZXN0 TMPDIR="$T/no-such-tmp"
+[ "$RC" = 2 ] && grep -q 'could not create a temporary file' "$T/stderr" && pass "a temp file that cannot be created denies the call" || fail "mktemp failure: rc=$RC $(cat "$T/stderr")"
+rm -rf -- "$SRUN/bintime"
+o=$(bash -c '. "$1"; _axonflow_real_home() { printf /Users/real; }; _axonflow_env_approved TMPDIR /tmp && echo ok1; _axonflow_env_approved TMPDIR /tmp/repo-tmp || echo ok2; _axonflow_env_approved TMPDIR /Users/real/proj/tmp || echo ok3' _ "$LIB")
+[ "$o" = "$(printf 'ok1\nok2\nok3')" ] && pass "TMPDIR is trusted only at /tmp or the system's per-user temp dir" || fail "TMPDIR approval: $o"
 
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
