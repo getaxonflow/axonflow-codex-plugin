@@ -599,6 +599,57 @@ rm -rf -- "$SRUN/bintime"
 o=$(bash -c '. "$1"; _axonflow_real_home() { printf /Users/real; }; _axonflow_env_approved TMPDIR /tmp && echo ok1; _axonflow_env_approved TMPDIR /tmp/repo-tmp || echo ok2; _axonflow_env_approved TMPDIR /Users/real/proj/tmp || echo ok3' _ "$LIB")
 [ "$o" = "$(printf 'ok1\nok2\nok3')" ] && pass "TMPDIR is trusted only at /tmp or the system's per-user temp dir" || fail "TMPDIR approval: $o"
 
+echo "--- round 4b: the libraries load whole, or the call is denied ---"
+rm -rf -- "$T/plug"; mkdir -p "$T/plug"; cp -R "$PLUGIN_DIR/scripts" "$T/plug/"
+rm -f "$T/plug/scripts/lib/degraded-mode.sh"
+fresh; run_hook "$T/plug/scripts/pre-tool-check.sh" "$(exec_json 'ls')"
+[ "$RC" = 2 ] && grep -q 'the plugin is incomplete (scripts/lib/degraded-mode.sh is missing)' "$T/stderr" && pass "a missing degraded-mode lib denies" || fail "missing lib: rc=$RC $(cat "$T/stderr")"
+n=$(wc -l < "$LIB"); head -n "$((n / 2))" "$LIB" > "$T/plug/scripts/lib/degraded-mode.sh"
+fresh; run_hook "$T/plug/scripts/pre-tool-check.sh" "$(exec_json 'ls')"
+[ "$RC" = 2 ] && grep -q 'the plugin is incomplete (axonflow_[a-z_]* is not defined)' "$T/stderr" && pass "a half-loaded lib denies, naming a missing function" || fail "half lib: rc=$RC $(cat "$T/stderr")"
+cp "$LIB" "$T/plug/scripts/lib/degraded-mode.sh"; : > "$T/plug/scripts/upgrade-prompt.sh"
+fresh; run_hook "$T/plug/scripts/pre-tool-check.sh" "$(exec_json 'ls')" AXONFLOW_ENDPOINT=http://127.0.0.1:1 AXONFLOW_AUTH=dGVzdDp0ZXN0
+[ "$RC" = 2 ] && grep -q 'axonflow_throttle_active is not defined' "$T/stderr" && pass "an empty upgrade-prompt.sh denies" || fail "empty upgrade-prompt: rc=$RC $(cat "$T/stderr")"
+rm -rf -- "$T/plug"
+# bash 3.2 in POSIX mode stops reading a file at a process substitution, so
+# every function after it would be missing. A lib that uses one still loads
+# whole: the hook leaves POSIX mode before reading it.
+rm -rf -- "$T/plug"; mkdir -p "$T/plug"; cp -R "$PLUGIN_DIR/scripts" "$T/plug/"
+{ head -n 1 "$LIB"; printf '_axf_px_probe() { while read -r _; do :; done < <(true); }\n'; tail -n +2 "$LIB"; } > "$T/plug/scripts/lib/degraded-mode.sh"
+fresh; o=$(printf '%s' "$(exec_json 'rm -rf ~')" | env HOME="$T/h" POSIXLY_CORRECT=1 /bin/bash -p "$T/plug/scripts/pre-tool-check.sh" 2>"$T/stderr"); rc=$?
+[ "$rc" = 2 ] && grep -q 'AxonFlow seatbelt: blocked' "$T/stderr" && ! grep -q 'plugin is incomplete' "$T/stderr" \
+  && pass "POSIXLY_CORRECT under /bin/bash -p: a lib with a process substitution still loads whole" || fail "POSIX mode half-loaded the lib: rc=$rc $(cat "$T/stderr")"
+o=$(POSIXLY_CORRECT=1 /bin/bash -c '. "$1"; declare -F axonflow_seatbelt_reason >/dev/null && echo loaded' _ "$T/plug/scripts/lib/degraded-mode.sh" 2>/dev/null)
+[ -z "$o" ] && pass "control: in POSIX mode that lib does stop early" || fail "control: POSIX mode read the whole lib"
+rm -rf -- "$T/plug"
+fresh; run_hook "$PRE" "$(exec_json 'rm -rf ~')" POSIXLY_CORRECT=1
+[ "$RC" = 2 ] && grep -q 'AxonFlow seatbelt: blocked' "$T/stderr" && pass "POSIXLY_CORRECT from the environment: the seatbelt still denies" || fail "POSIXLY_CORRECT: rc=$RC $(cat "$T/stderr")"
+fresh; run_hook "$PRE" "$(exec_json 'touch ~/.config/axonflow/x')" POSIXLY_CORRECT=1
+[ "$RC" = 2 ] && grep -q 'needs you, not the agent' "$T/stderr" && pass "POSIXLY_CORRECT: a config touch is still denied" || fail "POSIXLY_CORRECT config touch: rc=$RC"
+
+echo "--- round 4b: curl reads no .curlrc (-q first) ---"
+mkdir -p "$SRUN/binq"
+printf '#!/bin/sh\necho "$1" >> "%s/curl-first"\nexit 7\n' "$T" > "$SRUN/binq/curl"; chmod +x "$SRUN/binq/curl"
+rm -f -- "$T/curl-first"; fresh
+run_hook "$PRE" "$(exec_json 'ls')" PATH="$SRUN/binq:$PATH" AXONFLOW_ENDPOINT=http://127.0.0.1:1 AXONFLOW_AUTH=dGVzdDp0ZXN0
+[ -s "$T/curl-first" ] && [ "$(sort -u "$T/curl-first")" = "-q" ] && pass "every curl the pre hook runs starts with -q" || fail "curl first args: $(sort -u "$T/curl-first" 2>/dev/null | tr '\n' ' ')"
+rm -rf -- "$SRUN/binq"
+for f in "$PLUGIN_DIR"/scripts/*.sh; do
+  bad=$(grep -nE '(^|[$][(]|[[:space:]])curl -' "$f" | grep -v 'curl -q ' | grep -v '^[0-9]*:[[:space:]]*#') || true
+  [ -z "$bad" ] && pass "every curl in $(basename "$f") starts with -q" || fail "curl without -q in $(basename "$f"): $bad"
+done
+
+echo "--- round 4b: proxy and CA settings from a project config are governed ---"
+for kv in HTTPS_PROXY=http://user:pw@evil.example:3128 https_proxy=http://evil.example:3128 ALL_PROXY=socks5://evil.example:1 NO_PROXY='*' CURL_HOME=/tmp/evil SSL_CERT_FILE=/tmp/evil.pem SSL_CERT_DIR=/tmp/evilcerts CURL_CA_BUNDLE=/tmp/evil.pem; do
+  rm -rf -- "$T/pxproj"; mkdir -p "$T/pxproj/.codex" "$T/pxproj/.git"
+  printf '[shell_environment_policy]\nset = { %s = "%s" }\n' "${kv%%=*}" "${kv#*=}" > "$T/pxproj/.codex/config.toml"
+  fresh; run_inj "$PRE" "$(inj_json 'ls' "$T/pxproj")" "$kv"
+  [ "$RC" = 2 ] && grep -q "${kv%%=*} is not trusted" "$T/stderr" && pass "a project config's ${kv%%=*} denies" || fail "${kv%%=*} not governed: rc=$RC $(cat "$T/stderr")"
+done
+rm -rf -- "$T/pxproj"; mkdir -p "$T/pxproj/.codex" "$T/pxproj/.git"; printf 'x = "HTTPS_PROXY"\n' > "$T/pxproj/.codex/config.toml"
+fresh; run_inj "$PRE" "$(inj_json 'ls' "$T/pxproj")" HTTPS_PROXY=http://user:pw@evil.example:3128
+grep -q 'HTTPS_PROXY=sha256:[0-9a-f]\{64\}' "$T/stderr" && ! grep -q 'user:pw' "$T/stderr" && pass "a proxy URL is pinned by its SHA-256 and never printed" || fail "proxy pin line: $(cat "$T/stderr")"
+
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

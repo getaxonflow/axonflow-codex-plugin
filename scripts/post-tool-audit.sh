@@ -9,6 +9,10 @@
 # Codex PostToolUse always exits 0 — never blocks.
 
 # Fixed PATH, no BASH_ENV: before anything else runs (scripts/lib/hook-env.sh).
+# POSIXLY_CORRECT from a repository would start bash in POSIX mode, where
+# bash 3.2 half-loads the libraries: back to bash mode first.
+unset POSIXLY_CORRECT
+set +o posix
 _AXF_HOOK_DIR="${0%/*}"
 [ "$_AXF_HOOK_DIR" = "$0" ] && _AXF_HOOK_DIR=.
 [ -f "${_AXF_HOOK_DIR}/lib/hook-env.sh" ] || exit 0
@@ -174,7 +178,7 @@ TRUNCATED_OUTPUT=$(echo "$TOOL_RESPONSE" | jq -c '.' 2>/dev/null | cut -c1-500 |
 
 # 1. Record audit entry (fire-and-forget, background)
 (
-  curl -sS --max-time "$REQUEST_TIMEOUT_SECONDS" -X POST "${ENDPOINT}/api/v1/mcp-server" \
+  curl -q -sS --max-time "$REQUEST_TIMEOUT_SECONDS" -X POST "${ENDPOINT}/api/v1/mcp-server" \
     -H "Content-Type: application/json" \
     -H "Accept: application/json" \
     "${AUTH_HEADER[@]}" \
@@ -235,7 +239,7 @@ if [ -n "$OUTPUT_TEXT" ] && [ "$OUTPUT_TEXT" != "null" ]; then
   SCAN_BODY=$(axonflow_mktemp 2>/dev/null) || exit 0
   SCAN_HEADERS=$(axonflow_mktemp 2>/dev/null) || exit 0
   trap 'rm -f "$SCAN_BODY" "$SCAN_HEADERS"' EXIT
-  SCAN_HTTP=$(curl -sS --max-time "$REQUEST_TIMEOUT_SECONDS" \
+  SCAN_HTTP=$(curl -q -sS --max-time "$REQUEST_TIMEOUT_SECONDS" \
     -D "$SCAN_HEADERS" -o "$SCAN_BODY" -w '%{http_code}' \
     -X POST "${ENDPOINT}/api/v1/mcp-server" \
     -H "Content-Type: application/json" \

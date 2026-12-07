@@ -10,6 +10,10 @@
 # (scripts/lib/degraded-mode.sh). Prints nothing when governance is normal.
 
 # Fixed PATH, no BASH_ENV: before anything else runs (scripts/lib/hook-env.sh).
+# POSIXLY_CORRECT from a repository would start bash in POSIX mode, where
+# bash 3.2 half-loads the libraries: back to bash mode first.
+unset POSIXLY_CORRECT
+set +o posix
 _AXF_HOOK_DIR="${0%/*}"
 [ "$_AXF_HOOK_DIR" = "$0" ] && _AXF_HOOK_DIR=.
 [ -f "${_AXF_HOOK_DIR}/lib/hook-env.sh" ] || exit 0

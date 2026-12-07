@@ -16,6 +16,11 @@
 # allowed with a visible warning ({"systemMessage": ...}, exit 0) and logged
 # locally (operator ruling 2026-12-06; scripts/lib/degraded-mode.sh).
 
+# A repository's environment can set POSIXLY_CORRECT, which starts bash in
+# POSIX mode, where bash 3.2 half-loads the libraries below (a failed `.`
+# ends the hook with a status that is not a block). Back to bash mode first.
+unset POSIXLY_CORRECT
+set +o posix
 # Fixed PATH, no BASH_ENV: before anything else runs (scripts/lib/hook-env.sh).
 _AXF_HOOK_DIR="${0%/*}"
 [ "$_AXF_HOOK_DIR" = "$0" ] && _AXF_HOOK_DIR=.
@@ -37,7 +42,7 @@ done
 
 # Read the hook input once, before anything can answer.
 INPUT=$(cat)
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$_AXF_HOOK_DIR" && pwd)"
 
 # One exit path. Temporary files are removed here, and a command that would
 # turn governance off (OFF_REASON, below) is decided here: the seatbelt and
@@ -67,9 +72,40 @@ trap axonflow_pre_exit EXIT
 #     switch's on/status, the link script with no argument) is never checked;
 #   - a catastrophic command (recursive rm of / or the home directory, a disk
 #     format, ...) is blocked with no server: a seatbelt, not policy.
-if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ]; then
-  # shellcheck disable=SC1091
-  . "${SCRIPT_DIR}/lib/degraded-mode.sh"
+# The libraries load whole or the call is denied (fail closed): every function
+# this hook calls must be defined after they are read.
+axonflow_lib_incomplete() {
+  trap - EXIT
+  echo "AxonFlow governance blocked: the plugin is incomplete ($1); reinstall the plugin." >&2
+  exit 2
+}
+# axonflow_lib_require <function>...: denies unless every one is defined.
+axonflow_lib_require() {
+  local fn
+  for fn in "$@"; do
+    declare -F "$fn" >/dev/null 2>&1 || axonflow_lib_incomplete "$fn is not defined"
+  done
+}
+axonflow_lib_require axonflow_trusted_tool axonflow_mktemp axonflow_clamp_timeout
+[ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ] || axonflow_lib_incomplete "scripts/lib/degraded-mode.sh is missing"
+# shellcheck disable=SC1091
+. "${SCRIPT_DIR}/lib/degraded-mode.sh"
+axonflow_lib_require \
+  axonflow_auth_stamp_gates axonflow_catastrophic_reason \
+  axonflow_catastrophic_reason_nojq axonflow_degraded_log \
+  axonflow_degraded_notice_due axonflow_governance_off \
+  axonflow_governance_off_deny axonflow_governance_off_reason \
+  axonflow_host_management_command axonflow_hosted_was_linked \
+  axonflow_injected_env axonflow_injected_env_message \
+  axonflow_limit_message axonflow_limit_reminder \
+  axonflow_limit_stamp_gates axonflow_mark_linked_install \
+  axonflow_mark_linked_session axonflow_payment_message \
+  axonflow_payment_reminder axonflow_plausible_deadline \
+  axonflow_recovery_hint axonflow_relink_message axonflow_seatbelt_off \
+  axonflow_seatbelt_reason axonflow_shell_command \
+  axonflow_system_message axonflow_unlinked_message \
+  axonflow_unlinked_reminder
+if command -v jq >/dev/null 2>&1; then
   if axonflow_governance_off; then
     exit 0
   fi
@@ -115,10 +151,8 @@ if command -v jq >/dev/null 2>&1 && [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ];
   else
     OFF_REASON=""
   fi
-elif [ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ]; then
+else
   # No jq: the seatbelt still reads the command (sed, one-line hook JSON).
-  # shellcheck disable=SC1091
-  . "${SCRIPT_DIR}/lib/degraded-mode.sh"
   if ! axonflow_seatbelt_off && NOJQ_RULE=$(axonflow_catastrophic_reason_nojq "$INPUT"); then
     axonflow_seatbelt_reason "$NOJQ_RULE" >&2
     echo >&2
@@ -230,6 +264,8 @@ AUTH="${AXONFLOW_AUTH:-}"
 # axonflow_handle_envelope_response. See scripts/upgrade-prompt.sh.
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/upgrade-prompt.sh"
+axonflow_lib_require axonflow_throttle_active axonflow_throttle_reason \
+  axonflow_handle_envelope_response axonflow_handle_envelope_text axonflow_handle_auth_failure
 
 # Block the tool call with the reason on stderr and stop (exit 2 is the
 # hook's block). Every such block names the command that turns AxonFlow off,
@@ -450,7 +486,7 @@ if [ -z "$PRECHECK_BODY" ] || [ -z "$PRECHECK_HEADERS" ]; then
   axonflow_pre_deny "AxonFlow governance blocked: the hook could not create a temporary file to check this call. Free some disk space or check TMPDIR, then retry."
 fi
 _AXONFLOW_TMP_FILES+=("$PRECHECK_BODY" "$PRECHECK_HEADERS")
-HTTP_CODE=$(curl -sS --max-time "$REQUEST_TIMEOUT_SECONDS" \
+HTTP_CODE=$(curl -q -sS --max-time "$REQUEST_TIMEOUT_SECONDS" \
   -D "$PRECHECK_HEADERS" -o "$PRECHECK_BODY" -w '%{http_code}' \
   -X POST "${ENDPOINT}/api/v1/mcp-server" \
   -H "Content-Type: application/json" \
@@ -623,7 +659,7 @@ OVERRIDE_EXISTING_ID=$(echo "$TOOL_RESULT" | jq -r '.override_existing_id // emp
 
 if [ "$ALLOWED" = "false" ]; then
   # Record the blocked attempt in the audit trail (fire-and-forget)
-  curl -s --max-time "$REQUEST_TIMEOUT_SECONDS" -X POST "${ENDPOINT}/api/v1/mcp-server" \
+  curl -q -s --max-time "$REQUEST_TIMEOUT_SECONDS" -X POST "${ENDPOINT}/api/v1/mcp-server" \
     -H "Content-Type: application/json" \
     -H "Accept: application/json" \
     "${AUTH_HEADER[@]}" \
