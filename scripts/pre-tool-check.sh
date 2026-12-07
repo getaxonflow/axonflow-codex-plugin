@@ -84,16 +84,47 @@ if command -v jq >/dev/null 2>&1; then
   if axonflow_governance_off; then
     exit 0
   fi
+  # Input that is not exactly one JSON object is never allowed: jq cannot
+  # parse it, or would read a second document (a Read call, then a shell
+  # call) the checks below never see. Empty input has nothing to check.
+  case "$INPUT" in
+    *[![:space:]]*) printf '%s' "$INPUT" | jq -s -e 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1; _AXF_ONE_OBJECT=$? ;;
+    *) _AXF_ONE_OBJECT=0 ;;
+  esac
+  if [ "$_AXF_ONE_OBJECT" != 0 ]; then
+    axonflow_degraded_log seatbelt "hook input is not one JSON object" "" "" "" ""
+    axonflow_unparsable_message >&2
+    echo >&2
+    exit 2
+  fi
   TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
   TOOL_INPUT=$(printf '%s' "$INPUT" | jq -c '.tool_input // {}' 2>/dev/null)
   HOOK_CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
   HOOK_SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null | tr -d '\r\n')
+  # The size cap comes first, before any per-word work (the allow-list
+  # below included): a command over 64 KB, or with a word over 16 KB, is
+  # never read further (_axonflow_size_over; data here-doc bodies not
+  # counted): the person's.
+  CMD_TEXT=$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT") || CMD_TEXT=""
+  if [ -n "$CMD_TEXT" ] && OVERSIZE=$(_axonflow_size_over "$CMD_TEXT"); then
+    axonflow_degraded_log seatbelt "too large to check: $OVERSIZE" "$TOOL_NAME" "$CMD_TEXT" "$HOOK_SESSION_ID" "$HOOK_CWD"
+    axonflow_oversize_message "$OVERSIZE" >&2
+    echo >&2
+    exit 2
+  fi
   if axonflow_host_management_command "$TOOL_NAME" "$TOOL_INPUT"; then
     # Recorded locally: an agent can run this too, so it stays auditable.
     axonflow_degraded_log host_management "allow-listed plugin management command, not checked" "$TOOL_NAME" "$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")" "$HOOK_SESSION_ID" "$HOOK_CWD"
     exit 0
   fi
+  # The seatbelt and the protected-path check share one time budget
+  # (AXONFLOW_CHECK_MAX_SECONDS, counted from here), inside the hook's
+  # 15-second timeout. A command too long or complex to check in it is never
+  # allowed: Codex cannot ask, so it is the person's to run (OFF_REASON).
+  _AXF_CHECK_T0=$SECONDS
   SEATBELT_RULE=$(axonflow_catastrophic_reason "$TOOL_NAME" "$TOOL_INPUT") || SEATBELT_RULE=""
+  SEATBELT_SLOW=""
+  if [ "$SEATBELT_RULE" = "$AXONFLOW_SLOW_RULE" ]; then SEATBELT_RULE=""; SEATBELT_SLOW=1; fi
   if axonflow_seatbelt_off; then
     # Switched off by the person (~/.config/axonflow/seatbelt-off): every
     # call is logged while the file exists, and what would have been denied
@@ -120,18 +151,37 @@ if command -v jq >/dev/null 2>&1; then
   # Codex 0.174 refuses permissionDecision "ask" from this hook. It goes
   # through every check below, and if they would allow it, it is DENIED at
   # exit (axonflow_pre_exit) with the command for the person to run.
-  if OFF_REASON=$(axonflow_governance_off_reason "$TOOL_NAME" "$TOOL_INPUT" "$HOOK_CWD"); then
+  if [ -n "$SEATBELT_SLOW" ] && ! axonflow_seatbelt_off; then
+    OFF_REASON="slow|AxonFlow could not check it in time ($AXONFLOW_SLOW_REASON)"
+    OFF_COMMAND=$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")
+    _AXONFLOW_OFF_PENDING=1
+  elif OFF_REASON=$(axonflow_governance_off_reason "$TOOL_NAME" "$TOOL_INPUT" "$HOOK_CWD"); then
     OFF_COMMAND=$(axonflow_shell_command "$TOOL_NAME" "$TOOL_INPUT")
     _AXONFLOW_OFF_PENDING=1
   else
     OFF_REASON=""
   fi
 else
-  # No jq: the seatbelt still reads the command (sed, one-line hook JSON).
+  # No jq: the local floor still reads the command, with no jq
+  # (_axonflow_nojq_command_v: a string, or an argv array of plain strings).
+  # A shell call whose command it cannot read is the person's to run, never
+  # an allow (NOJQ_UNREADABLE: denied below, after Hosted's own deny for a
+  # missing jq); and a command too complex to check in time is denied.
+  _AXF_CHECK_T0=$SECONDS
+  NOJQ_UNREADABLE=""
   if ! axonflow_seatbelt_off && NOJQ_RULE=$(axonflow_catastrophic_reason_nojq "$INPUT"); then
-    axonflow_seatbelt_reason "$NOJQ_RULE" >&2
-    echo >&2
-    exit 2
+    if [ "$NOJQ_RULE" = "$AXONFLOW_UNREADABLE_RULE" ]; then
+      NOJQ_UNREADABLE=1
+    elif [ "$NOJQ_RULE" = "$AXONFLOW_OVERSIZE_RULE" ]; then
+      axonflow_oversize_message "a command over the size cap" >&2
+      echo >&2
+      exit 2
+    else
+      [ "$NOJQ_RULE" = "$AXONFLOW_SLOW_RULE" ] && NOJQ_RULE="$AXONFLOW_SLOW_REASON"
+      axonflow_seatbelt_reason "$NOJQ_RULE" >&2
+      echo >&2
+      exit 2
+    fi
   fi
 fi
 
@@ -185,11 +235,17 @@ case "${AXONFLOW_ENDPOINT:-}" in
     ;;
 esac
 
-# Preserve the existing self-hosted fail behavior when dependencies are absent.
-if ! command -v jq &>/dev/null; then
-  exit 0
-fi
-if ! command -v curl &>/dev/null; then
+# Self-hosted without jq or curl: the call cannot be sent to AxonFlow. The
+# local floor above (the seatbelt, and with jq the protected-path check) has
+# run, so it is allowed, but never silently: a warning once per session
+# (#110). Hosted denied above.
+if ! command -v jq &>/dev/null || ! command -v curl &>/dev/null; then
+  if [ -n "${NOJQ_UNREADABLE:-}" ]; then
+    axonflow_nojq_unreadable_message >&2
+    echo >&2
+    exit 2
+  fi
+  axonflow_deps_missing_notice "$INPUT"
   exit 0
 fi
 

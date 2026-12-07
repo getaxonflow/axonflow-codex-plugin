@@ -39,10 +39,13 @@ fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
 # would be lost): RC holds its exit code (2 = block), $T/out its stdout.
 fresh() { rm -rf -- "$T/h"; mkdir -p "$T/h"; }
 RC=0
+# The hook runs as Codex runs it (hooks/hooks.json): /bin/bash -p, which is
+# bash 3.2 on macOS. Through the script's own "#!/usr/bin/env bash" a newer
+# bash on PATH would run it, and a timed case would not measure 3.2.
 run_hook() { # <script> <json> [env...]
   local script="$1" json="$2"; shift 2
   RC=0
-  printf '%s' "$json" | env HOME="$T/h" XDG_CACHE_HOME="$T/h/.cache" AXONFLOW_CONFIG_DIR="$T/h/.config/axonflow" "$@" "$script" >"$T/out" 2>"$T/stderr" || RC=$?
+  printf '%s' "$json" | env HOME="$T/h" XDG_CACHE_HOME="$T/h/.cache" AXONFLOW_CONFIG_DIR="$T/h/.config/axonflow" "$@" /bin/bash -p "$script" >"$T/out" 2>"$T/stderr" || RC=$?
 }
 exec_json() { jq -cn --arg c "$1" --arg s "${2:-sess-1}" '{hook_event_name: "PreToolUse", tool_name: "exec_command", tool_input: {cmd: $c}, session_id: $s, cwd: "/nonexistent-cwd"}'; }
 link() {
@@ -408,7 +411,7 @@ for c in \
   "find ~ -name '?*' -delete" "find ~ -name '[a-z]*' -delete" 'find ~ -not -name .zzz -delete' "find ~ -iname '*' -delete" \
   "find ~ -regex '.*' -delete" "find ~ -path '*' -delete" 'find ~ ! -name x -delete' "find ~ -name '*.pyc' -o -name '*' -delete" \
   "find / -name '.*' -exec rm -rf {} +" "find ~ -name '*' | xargs rm -rf" \
-  "$(printf 'cat > notes.md <<EOF\nrm -rf ~\nEOF')" "$(printf 'sudo bash <<EOF\nrm -rf ~\nEOF')" "$(printf "sudo sh <<'EOF'\nrm -rf /\nEOF")" \
+  "$(printf 'cat > notes.md <<EOF\n$(rm -rf ~)\nEOF')" "$(printf 'sudo bash <<EOF\nrm -rf ~\nEOF')" "$(printf "sudo sh <<'EOF'\nrm -rf /\nEOF")" \
   "$(printf 'env bash <<EOF\nrm -rf ~\nEOF')" "$(printf "cat <<'EOF' | sh\nrm -rf ~\nEOF")" "$(printf "cat <<'EOF' > /tmp/x.sh && bash /tmp/x.sh\nrm -rf ~\nEOF")" \
   "$(printf "sh -c \"\$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"")" "$(printf 'cat <<E\\OF | sh\nrm -rf ~\nEOF')" \
   'echo ${x:+$(rm -rf /)}' 'echo ${x:=`rm -rf ~`}' 'echo ${x:-${y:-$(rm -rf ~)}}' "echo \$'\\''; rm -rf ~" \
@@ -843,13 +846,14 @@ for c in "find ~ \\( -name '*nked' -o -name '*-codex.json' \\) -print0 | xargs -
          'rm -rf ~/.con* ~/.cac*' 'cp -R s/cfg/ ~/.con*' 'mv ~/.con*/axonflow /tmp' 'touch ~/.c*/axon*/seatbelt-off' \
          'rm -rf ~/.con{fig,x}' 'rm ~/.config/axonflow/*nked' 'cd /tmp && rm -f *nked' "find . -name '*-linked' -delete" 'rm -f ~/.cache/*/throttle-*' 'echo x > ~/.c*/axonflow/seatbelt-off' \
          'cd s && find . | cpio -pdm ~' 'cd s && pax -rw . ~' 'rsync -a s/ /System/Volumes/Data$HOME/' "find ~/.c* -name '*.json' -delete" \
-         "echo x > $P6/h*.sh" 'echo x > ~/.cod*/plugins/axon*/scripts/pre-tool-check.sh' 'rm -rf ~/.codex' 'rm -rf ~/.cod*' 'mv ~/.codex /tmp/x'; do
+         "echo x > $P6/h*.sh" 'echo x > ~/.cod*/plugins/axon*/scripts/pre-tool-check.sh' 'rm -rf ~/.codex' 'rm -rf ~/.cod*' 'mv ~/.codex /tmp/x' \
+         'mkdir -p ~/.codex/rules' 'echo x > ~/.codex/axonflow.toml'; do
   [ "$(v5 "$c")" = person ] && pass "needs the person: $(show5 "$c")" || fail "glob path, xargs or copy not denied: $(show5 "$c") -> $(v5 "$c")"
 done
 for c in 'find . -name "*.go" | xargs grep foo' "find src -name '*.o' | xargs rm" "find ~ -name '*.pyc' | xargs rm" 'ls *.json' 'cat *.mjs' \
          'rm -f *.log' 'ls ~/.c*' 'ls ~/.config' 'ls -la ~/.cache' 'du -sh ~/.cache' 'ls ~/.codex' 'ls ~/.codex/plugins' "find . -name '*-tmp' -delete" \
          'find . | cpio -o > a.cpio' 'pax -rw . /tmp/x' 'node build.mjs' 'npm unlink' 'find ~ -not -name x | xargs grep foo' 'ls s*' 'cat d*' 'ls -d i*' \
-         'mkdir -p ~/.codex/rules' 'rm -rf ~/proj/build'; do
+         'rm -rf ~/proj/build'; do
   [ "$(v5 "$c")" = allow ] && pass "control, runs: $c" || fail "round 6 false positive: $c -> $(v5 "$c")"
 done
 [ "$(v5 'ls ~/.config/axonflow')" = person ] && pass "a read of AxonFlow's own directory still needs the person" || fail "AxonFlow dir read not denied"
@@ -882,6 +886,494 @@ grep -q '^axonflow_degraded_lib_end()' "$T/st-cut/scripts/lib/degraded-mode.sh" 
 fresh; run_p "$T/st-cut/scripts/pre-tool-check.sh" "$(exec_json 'ls')"
 [ "$RC" = 2 ] && grep -q 'failed to load' "$T/p-err" && pass "a library cut before its sentinel denies" || fail "st-cut: rc=$RC $(cat "$T/p-err")"
 rm -rf -- "${T:?}/st-cut"
+
+# --- #136 rounds 6, 7 and 8 (merged head 237510a), ported to Codex ---------
+# The cases are #136's. Where Claude Code asks, Codex cannot (0.174 refuses
+# "ask" from PreToolUse): the call is denied as the person's to run ("needs
+# you, not the agent"), which cxdec reports as "ask".
+now() { perl -MTime::HiRes=time -e 'printf "%.3f", time'; }
+cxmap() { # RC, $T/stderr -> deny (seatbelt), ask (needs you), "" (runs), other:RC
+  if [ "$RC" = 2 ] && grep -q 'AxonFlow seatbelt' "$T/stderr"; then echo deny
+  elif [ "$RC" = 2 ] && grep -q 'needs you, not the agent' "$T/stderr"; then echo ask
+  elif [ "$RC" = 0 ]; then echo ""
+  else echo "other:$RC"; fi
+}
+# The command goes to jq on stdin, not as an argument: a 1 MB command is past
+# the system's argument limit, and jq would never see it.
+cxjson() { printf '%s' "$1" | jq -cRs --arg d "${2:-/nonexistent-cwd}" --arg s "${3:-s-r7}" '{hook_event_name: "PreToolUse", tool_name: "exec_command", tool_input: {cmd: .}, session_id: $s, cwd: $d}'; }
+cxdec() { fresh; mkdir -p "$T/h/proj"; run_hook "$PRE" "$(cxjson "$1" "${2:-$T/h/proj}")"; cxmap; }
+timed() { # <expected decision or ""> <label> <command>
+  local t0 t1 d el
+  fresh; mkdir -p "$T/h/proj"
+  t0=$(now); run_hook "$PRE" "$(cxjson "$3" "$T/h/proj" s-r6)"; t1=$(now)
+  d=$(cxmap); el=$(echo "$t1 - $t0" | bc)
+  if [ "$d" = "$1" ] && [ "$(echo "$el < ${TIMED_MAX:-2}" | bc)" = 1 ]; then pass "$2: ${d:-allowed} in ${el}s"; else fail "$2: decision '${d}' (want '$1') in ${el}s"; fi
+}
+cwdec() { # <cwd under the home> <command>
+  fresh; mkdir -p "$T/h/proj" "$T/h/.config/axonflow" "$T/h/.cache/axonflow" "$T/h/.codex/plugins/axonflow" "$T/h/$1"
+  run_hook "$PRE" "$(cxjson "$2" "$T/h/$1" s-r6c)"; cxmap
+}
+show7() { printf '%s' "$1" | tr '\n' '~' | cut -c1-100; }
+
+echo "--- R3 round 6: latency (every case under 2 s; past the budget, the person's) ---"
+F7='fix: read ~/.config/app and /tmp/x/y paths, see src/a/b.ts and docs/c.md for {a,b} cases'
+hd() { local i; for ((i = 0; i < $1; i++)); do printf '%s\n' "$F7"; done; }
+args() { local i; for ((i = 0; i < $2; i++)); do printf " $1" "$i"; done; }
+timed "" "a 200-line here-doc" "$(printf "cat <<'EOF' > notes.md\n%s\nEOF" "$(hd 200)")"
+timed "" "a 200-line unquoted here-doc" "$(printf "cat <<EOF > notes.md\n%s\nEOF" "$(hd 200)")"
+timed "" "ls with 500 arguments" "ls$(args 'f%d' 500)"
+timed "" "git add of 300 files" "git add$(args 'src/components/module%03d/index.tsx' 300)"
+timed "" "a commit message of 60 such lines" "$(printf "git commit -m \"\$(cat <<'EOF'\n%s\nEOF\n)\"" "$(hd 60)")"
+timed "" "a commit message of 200 such lines" "$(printf "git commit -m \"\$(cat <<'EOF'\n%s\nEOF\n)\"" "$(hd 200)")"
+timed "" "500 relative globs" "ls$(args 'src/*/mod%d*.ts' 500)"
+timed "" "1000 short commands" "$(for ((i = 0; i < 1000; i++)); do printf 'echo %d;' "$i"; done)"
+timed deny "a 150-line here-doc, then rm -rf ~" "$(printf "cat <<'EOF' > n.md\n%s\nEOF\nrm -rf ~" "$(hd 150)")"
+timed deny "2000 arguments, then rm -rf ~" "ls$(args 'f%d' 2000); rm -rf ~"
+timed "" "a 4000-character word before a brace list" "echo $(printf 'A%.0s' $(seq 4000)){$(printf ',%.0s' $(seq 400))}"
+timed ask "700 absolute paths: past the word budget" "ls$(args '/tmp/w%d' 700)"
+timed ask "a 1200-character path pattern" "ls /$(printf 'a*%.0s' $(seq 600))"
+fresh; mkdir -p "$T/h/proj"; t0=$(now); run_hook "$PRE" "$(cxjson "echo $(printf 'x%.0s' $(seq 270000))" "$T/h/proj")"; t1=$(now)
+if [ "$(cxmap)" = ask ] && grep -q 'too large to check (a command over 262144 bytes)' "$T/stderr" && [ "$(echo "$t1 - $t0 < 2" | bc)" = 1 ]; then
+  pass "a command past the size cap is the person's at once, as too large to check"
+else fail "size budget: $(cxmap) in $(echo "$t1 - $t0" | bc)s: $(cut -c1-160 "$T/stderr")"; fi
+# The time budget: a check that starts out of time is the person's, never allowed.
+o=$(cd "$T/h" && HOME="$T/h" bash -c '. "$1"; SECONDS=100; _AXF_CHECK_T0=30; _axonflow_out_of_time && echo over; axonflow_catastrophic_reason Bash "{\"command\":\"ls\"}"; echo; _axonflow_protected_shell "ls /tmp" /tmp' _ "$LIB")
+[ "$o" = "over
+__AXF_SLOW__
+slow|a command too long or complex to check in time" ] && pass "out of time: the seatbelt returns the slow rule, the config check answers slow" || fail "time budget: $o"
+o=$(HOME="$T/h" bash -c '. "$1"; _AXF_CHECK_T0="a[\$(echo injected >&2)]"; _axonflow_out_of_time && echo over' _ "$LIB" 2>&1)
+[ -z "$o" ] && pass "a non-numeric _AXF_CHECK_T0 is ignored, never evaluated" || fail "T0 evaluated: $o"
+fresh; run_hook "$PRE" "$(cxjson 'ls' "$T/h" s-slow)" _AXF_CHECK_T0=0
+[ "$RC" = 0 ] && pass "an inherited _AXF_CHECK_T0 does not set the budget (the hook sets its own)" || fail "inherited T0: rc=$RC $(cat "$T/stderr")"
+
+echo "--- the size cap (a host fix over #136 237510a): no per-word work on an oversized command ---"
+# In bash 3.2 ${w#*=} is quadratic in a word's length: through #136's own
+# hook a 240 KB word took 31 s, past the 15-second timeout (a fail-open).
+rep() { local i; for ((i = 0; i < $2; i++)); do printf '%s' "$1"; done; }
+timed ask "one 240 KB word, no \"=\"" "echo $(rep 'a/' 120000)"
+timed ask "one 240 KB word, \"=\" at its end" "echo $(rep 'a/' 120000)=x"
+timed ask "one 20 KB word" "echo $(rep 'a/' 10000)"
+timed ask "a 20 KB path of .. under ~" "ls ~/$(rep 'x/../' 4000).config/axonflow"
+# The allow-list check (axonflow_host_management_command) splits words in a
+# loop that is quadratic in bash 3.2; it ran before the size cap, so 1 MB of
+# short words took 38 s (R3 of #111). The cap now runs first, and the
+# allow-list never splits a command over 4 KB.
+W1M=$(yes a | head -n 500000 | tr '\n' ' ')
+[ "$(cxjson "rm -rf /Applications $W1M" | jq -r '.tool_input.cmd | length')" -gt 1000000 ] && pass "the 1 MB command reaches the hook whole" || fail "the 1 MB command did not reach the hook"
+TIMED_MAX=5 timed ask "rm -rf /Applications, then 1 MB of short words" "rm -rf /Applications $W1M"
+TIMED_MAX=5 timed ask "1 MB of plain short words" "ls $W1M"
+# Called directly, under bash 3.2 as the hook runs: 300 KB of short words
+# took about 11 s through the word loop before the 4 KB bound.
+o=$(HOME="$T/h" /bin/bash -p -c '. "$1"; s=$SECONDS; axonflow_host_management_command exec_command "$(printf "%s" "codex plugin list $2" | jq -cRs "{cmd: .}")" && echo listed; [ $((SECONDS - s)) -le 1 ] && echo fast' _ "$LIB" "$(yes a | head -n 150000 | tr '\n' ' ')")
+[ "$o" = fast ] && pass "the allow-list never splits a command over 4 KB" || fail "allow-list on a long command: $o"
+fresh; run_hook "$PRE" "$(cxjson 'codex plugin list' "$T/h" s-hm)"; [ "$RC" = 0 ] && pass "codex plugin list still runs, with the size cap first" || fail "allow-list after the cap: rc=$RC $(cat "$T/stderr")"
+# Input jq cannot parse is never allowed (R3 of #111).
+for j in '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ~"}' '{"tool_name":"exec_command","tool_input":{"cmd":"ls"}}}' 'not json' \
+         '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},}' "{'tool_name':'exec_command'}"; do
+  fresh; run_hook "$PRE" "$j"
+  [ "$RC" = 2 ] && grep -q 'not one valid JSON object' "$T/stderr" && pass "unparsable input is the person's: $j" || fail "unparsable input allowed: $j rc=$RC $(cat "$T/stderr")"
+done
+fresh; run_hook "$PRE" ""; [ "$RC" = 0 ] && pass "empty input (nothing to check) still runs" || fail "empty input: rc=$RC $(cat "$T/stderr")"
+timed ask "80 KB of short words" "ls$(args 'f%05d' 11000)"
+timed "" "a 15 KB word" "echo $(rep 'a/' 7500)"
+timed "" "56 KB of short words" "ls$(args 'src/a/f%d.ts' 4000)"
+timed "" "a 100 KB here-doc written to a file (data, not counted)" "$(printf "cat <<'EOF' > notes.md\n%s\nEOF" "$(hd 1100)")"
+timed ask "49 .. in one path" "ls ~/$(rep 'x/../' 49)tmp"
+timed "" "48 .. in one path" "ls ~/$(rep 'x/../' 48)tmp"
+fresh; run_hook "$PRE" "$(cxjson "echo $(rep 'a/' 10000)" "$T/h" s-cap)"
+grep -q 'too large to check (a single word over 16384 bytes)' "$T/stderr" && pass "the cap's deny says why and does not repeat the command" || fail "cap message: $(cut -c1-200 "$T/stderr")"
+[ "$(wc -c < "$T/stderr" | tr -d ' ')" -lt 1000 ] && pass "the cap's deny is short" || fail "cap deny repeats the command"
+o=$(bash -c '. "$1"; _axonflow_size_over "$2"; echo " rc=$?"' _ "$LIB" "ls $(rep 'a' 16384)")
+[ "$o" = " rc=1" ] && pass "a word of exactly 16384 bytes is under the cap" || fail "cap boundary: $o"
+o=$(bash -c '. "$1"; _axonflow_size_over "$2"; echo " rc=$?"' _ "$LIB" "ls $(rep 'a' 16385)")
+[ "$o" = "a single word over 16384 bytes rc=0" ] && pass "a word of 16385 bytes is over the cap" || fail "cap boundary +1: $o"
+
+echo "--- R3 round 6: brace lists, \$'..' escapes, '..' under ~, wrappers and shells ---"
+for c in "echo $(printf '{a,b}%.0s' $(seq 20)); rm -rf ~/.config/axon{flow,x}" 'rm -rf ~/.config/axo{n,}flo{w,}' 'rm -rf ~/.config/axonflo{v..x}' \
+         "node scripts/hosted-link.mjs --unl\$'\\151'nk" "node scripts/hosted-link.mjs --unl\$'\\u0069'nk" "node scripts/hosted-link.mjs --unl\$'\\U00000069'nk" \
+         'echo x > .c*/hooks.json' 'rm -rf .cod*/c*'; do
+  [ "$(cxdec "$c")" = ask ] && pass "the person's: $c" || fail "round 6 not the person's: $c -> $(cxdec "$c")"
+done
+for c in 'rm -rf {{~,a},b}' 'rm -rf {~,x}' "echo $(printf '{a,b}%.0s' $(seq 20)); rm -rf {x,~}" 'rm -rf ~/x/../*' 'rm -rf $HOME/Downloads/../*' 'rm -rf ${HOME}/a/b/../../*' \
+         'rm -rf ~/x/..' 'rm -rf ~/../x' 'arch -arm64 rm -rf ~' 'arch -x86_64 -e FOO=1 rm -rf ~' 'setsid rm -rf /' 'stdbuf -o0 rm -rf ~' 'stdbuf -o L rm -rf ~' \
+         "mksh -c 'rm -rf ~'" "rbash -c 'rm -rf ~'" "$(printf 'cat <<EOF | rbash\nrm -rf ~\nEOF')" "$(printf "cat <<'EOF' | rbash\nrm -rf ~\nEOF")" "$(printf "cat <<'EOF' | mksh\nrm -rf ~\nEOF")"; do
+  [ "$(cxdec "$c")" = deny ] && pass "denied: $(show7 "$c")" || fail "round 6 not denied: $(show7 "$c")"
+done
+for c in 'echo {a,b}' 'ls src/{a,b}.ts' 'git add src/*.ts' "echo \$'\\u00e9'" 'stdbuf -oL make test' 'arch -arm64 brew install jq' 'rm -rf build/*' 'rm -rf ~/x/../y' \
+         'cat .c*/config.toml' 'cat .codex/hooks.json' 'cat ~/.codex/config.toml'; do
+  d=$(cxdec "$c"); [ -z "$d" ] && pass "control, runs: $c" || fail "round 6 false positive: $c -> $d"
+done
+for c in 'node ./unlinker --unlink' 'bun x.ts --unlink' 'deno run -A x.js --unlink' 'nodejs tool --unlink'; do
+  [ "$(cxdec "$c")" = ask ] && pass "the person's (--unlink with a node runtime, no .mjs): $c" || fail "runtime --unlink not the person's: $c"
+done
+# A relative glob is skipped only where it cannot reach a protected path:
+# never when the call runs, or a cd in it moves, inside a protected
+# directory or one of its parents.
+for wc in 'proj|cd ~/.config && rm -rf ax*' 'proj|cd ~/.config/axonflow && rm -f *' 'proj|cd ~/.codex/plugins && rm -rf a*' 'proj|cd ~/.config; rm -rf */' \
+          '.config|rm -rf ax*' '.config|rm -rf *' '.config/axonflow|rm -f *' '.codex/plugins|rm -rf a*' '.cache|rm -rf */throttle*' '.|rm -rf */axonflow' \
+          'proj|cd /tmp && cd ~/.config && rm -rf a?onflow' 'proj|pushd ~/.config && rm -rf ax*' 'proj|cd $HOME/.config && rm -rf ax*' '.|cd .config && rm -rf ax*'; do
+  [ "$(cwdec "${wc%%|*}" "${wc#*|}")" = ask ] && pass "the person's, in ${wc%%|*}: ${wc#*|}" || fail "relative glob near a protected path not the person's: $wc"
+done
+for c in 'rm -f c*.toml' 'echo x > h?oks.json' 'cp /tmp/x c[o]nfig.toml'; do
+  [ "$(cwdec proj/.codex "$c")" = ask ] && pass "the person's, in a project's .codex: $c" || fail "relative glob in .codex not the person's: $c"
+done
+[ -z "$(cwdec proj/.codex 'cat c*.toml')" ] && pass "control, runs in a project's .codex: cat c*.toml" || fail "read of .codex config by a glob denied"
+for wc in 'proj|cd ~/proj && rm -rf build/*' 'proj|rm -rf dist/*'; do
+  [ -z "$(cwdec "${wc%%|*}" "${wc#*|}")" ] && pass "control, runs, in ${wc%%|*}: ${wc#*|}" || fail "relative glob false positive: $wc"
+done
+o=$(bash -c '. "$1"; _axonflow_brace_expand "rm -rf ~/.config/axo{n,}flo{w,} {{~,a},b} x{1..3}"' _ "$LIB")
+[ "$o" = "rm -rf ~/.config/axonflow ~/.config/axonflo ~/.config/axoflow ~/.config/axoflo b ~ a x*" ] && pass "brace expansion: two lists combine, lists nest, a sequence reads as *" || fail "brace expansion: $o"
+o=$(bash -c '. "$1"; _axonflow_brace_expand "echo $(printf "{a,b}%.0s" $(seq 20)) ~/{x,y}"' _ "$LIB")
+case "$o" in "echo "*"*"*" ~/x ~/y") pass "past 64 words a list reads as *, and the next word still expands" ;; *) fail "brace cap: $(printf '%s' "$o" | cut -c1-120)" ;; esac
+for s in '/a/b/c' '//x//' '' '"he said" '"'"'x'"'"' y' "$(printf 'a\nb"c d\t e')" '*x?y*'; do
+  o=$(bash -c '. "$1"; s="$2"; _axonflow_split_join_v "$s" / ""; a=$_AXF_SJN; t="${s//[!\/]/}"; _axonflow_split_join_v "$s" "\"'"'"'" ""; b=$_AXF_SJ; _axonflow_split_join_v "$s" "*?" " "; c=$_AXF_SJ
+    [ "$a" = "${#t}" ] && [ "$b" = "${s//[\"$3]/}" ] && [ "$c" = "${s//[*?]/ }" ] && echo same' _ "$LIB" "$s" "'")
+  [ "$o" = same ] && pass "split/join matches the substitution it replaces: $(printf '%s' "$s" | tr '\n\t' '~~')" || fail "split/join differs: $s"
+done
+for pr in 'rm${IFS}-rf${IFS}~|${IFS}| ' 'v=$X/$X|$X|/tmp/a&b\c' 'a*b[c]|[c]|\x' 'x$"y"|$"|"' 'a.b.c|.|x&y'; do
+  o=$(bash -c '. "$1"; IFS="|" read -r s f r <<<"$2"; p=$(printf "p%.0s" $(seq 1100)); _axonflow_lit_sub_v "$s" "$f" "$r"; a=$_AXF_LS; _axonflow_lit_sub_v "$p$s" "$f" "$r"; [ "$a" = "${_AXF_LS#$p}" ] && echo same' _ "$LIB" "$pr")
+  [ "$o" = same ] && pass "literal substitution, short and long paths agree: $pr" || fail "literal substitution differs: $pr"
+done
+
+echo "--- R3 round 7: brace lists that cannot stall the hook; \$'..' flags; <<- bodies ---"
+rep() { local i; for ((i = 0; i < $2; i++)); do printf '%s' "$1"; done; }
+timed deny "6000 nested braces, then rm -rf ~" "echo $(rep '{' 6000)a,b$(rep '}' 6000); rm -rf ~"
+timed ask "4000 nested braces: over the list budget" "echo $(rep '{' 4000)a,b$(rep '}' 4000)"
+timed ask "{a,b} 50000 times in one word" "echo $(rep '{a,b}' 50000)"
+timed ask "x{a,b} 40000 times in one word" "echo $(rep 'x{a,b}' 40000)"
+timed ask "x{a,b} 40000 times as words" "echo $(rep ' x{a,b}' 40000)"
+timed "" "100 lists in a long word" "echo $(rep 'abc{d,e}' 100)"
+timed deny "a 400-character path to chmod, then -R 777 /" "/$(rep 'x/' 200)chmod -R 777 /"
+timed ask "a here-doc, then 200 lists outside it" "cat <<'E' > n.md"$'\nx\nE\n'"echo$(rep ' {a,b}' 200)"
+c="echo$(rep ' {a,b}' 200)"
+r=$(HOME="$HOME_FOR_LIB" bash -c '. "$1"; axonflow_catastrophic_reason Bash "$(jq -cn --arg c "$2" "{command: \$c}")"' _ "$LIB" "$c")
+[ "$r" = __AXF_SLOW__ ] && pass "seatbelt: 200 brace lists read as too slow to check" || fail "seatbelt: 200 brace lists gave '$r'"
+r=$(cd "$T" && HOME="$T/h" bash -c '. "$1"; _axonflow_protected_shell "$2" "$3"' _ "$LIB" "$c" "$T")
+case "$r" in "slow|"*"too many brace lists"*) pass "config check: 200 brace lists are the person's" ;; *) fail "config check: 200 brace lists gave '$r'" ;; esac
+timed deny "a list in a 600-character word naming ~" "rm -rf $(rep x 600){a,b} {x,~}"
+for c in "rm \$'-rf' ~" "rm \$'\\055\\162\\146' ~" "rm \$'\\x2drf' ~" "rm \$'\\055'rf ~" "rm \$'--recursive' ~" "rm \$'-r' \$'-f' /" "sudo rm \$'-rf' /Users"; do
+  [ "$(cxdec "$c")" = deny ] && pass "denied: $c" || fail "\$'..' flag not denied: $c"
+done
+TIMED_MAX=8 timed ask "50000 substitutions" "echo $(rep '$(a)' 50000)"
+TIMED_MAX=8 timed ask "50000 backtick substitutions" "echo $(rep '`a`' 50000)"
+TIMED_MAX=8 timed ask "a here-doc, then 100000 lines" "cat <<'E' > n.md"$'\nx\nE\n'"$(rep $'a\n' 100000)"
+# #136 allows this one (200 KB); on Codex it is over the size cap.
+TIMED_MAX=8 timed ask "an ANSI-C word of 50000 escapes" "echo \$'$(rep '\x41' 50000)'"
+for c in 'rm \-rf ~' 'sudo \rm -rf /'; do [ "$(cxdec "$c")" = deny ] && pass "denied: $c" || fail "not denied: $c"; done
+[ "$(cxdec '\cd ~ && rm -rf *')" = deny ] && pass "denied: \\cd ~ && rm -rf *" || fail "\\cd ~ then rm -rf * not denied"
+[ "$(cxdec "rm \$'-f' ~/x")" != deny ] && pass "control: rm \$'-f' ~/x is not denied" || fail "\$'-f' on a file denied"
+
+echo "--- false alarms on ordinary commands: metadata-only globs, here-doc bodies that are data ---"
+for c in 'ls -d ~/.config/*' 'du -sh ~/.cache/*' 'cd ~/.cache && du -sh *' 'stat ~/.config/*' 'ls -ld ~/.config/*' \
+         "$(printf "cat <<'EOF' > notes.md\nrm -rf ~/.config/axonflow is how you unlink\nEOF")" \
+         "$(printf "cat <<'EOF' > notes.md\nnever edit ~/.codex/hooks.json or .codex/config.toml with rm or sed\nEOF")"; do
+  [ -z "$(cwdec proj "$c")" ] && pass "runs: $(show7 "$c")" || fail "false alarm: $(show7 "$c")"
+done
+for c in 'ls ~/.config/*' 'ls -d ~/.config/*/*' 'ls -l ~/.config/*w' 'du -sh ~/.config/axonflow' 'cp -r ~/.config/* /tmp/x' 'tar czf /tmp/a.tgz ~/.config/*' \
+         'cat ~/.config/*/*.json' 'ls -d ~/.config/* && cat ~/.config/a*/h*' 'ls -d ~/.config/* && grep -r token ~/.config/*' 'du -sh ~/.cache/* && rm -rf ~/.cache/*' \
+         "$(printf "while read f; do rm -rf \"\$f\"; done <<'EOF'\n~/.config/axonflow\nEOF")" "$(printf "cat <<'EOF' | sh\nrm -rf ~/.config/axonflow\nEOF")" \
+         "$(printf 'cat <<EOF > notes.md\n$(rm -rf ~/.config/axonflow)\nEOF')" "$(printf "cat <<'EOF' > ~/.codex/hooks.json\n{}\nEOF")" \
+         "$(printf "cat <<'EOF' > .codex/config.toml\n[x]\nEOF")" "$(printf "xargs rm -rf <<'EOF'\n~/.config/axonflow\nEOF")"; do
+  [ "$(cwdec proj "$c")" = ask ] && pass "still the person's: $(show7 "$c")" || fail "not the person's: $(show7 "$c")"
+done
+for c in "$(printf "cat <<'EOF' | \$SHELL\nrm -rf ~/.config/axonflow\nEOF")" "$(printf "cat <<'EOF' | /bin/[s]h\nrm -rf ~/.config/axonflow\nEOF")"; do
+  [ "$(cwdec proj "$c")" = ask ] && pass "a body run by a variable or glob shell is read: $(show7 "$c")" || fail "body piped to a variable/glob shell not the person's: $(show7 "$c")"
+done
+[ -z "$(cwdec proj "$(printf "[ -d docs ] && cat <<'EOF' > docs/n.md\nrm -rf ~/.config/axonflow\nEOF")")" ] && pass "the test command [ is not a glob shell" || fail "[ read as a glob shell"
+for c in "$(printf "cat <<'EOF' | \$SHELL\nrm -rf ~\nEOF")" "$(printf "cat <<'EOF' | \"\$SHELL\"\nrm -rf ~\nEOF")" "$(printf "cat <<'EOF' | /bin/[s]h\nrm -rf ~\nEOF")" "$(printf "cat <<'EOF' | /bin/ba?h\nrm -rf ~\nEOF")"; do
+  [ "$(cxdec "$c")" = deny ] && pass "denied: $(show7 "$c")" || fail "here-doc into a variable/glob shell not denied: $(show7 "$c")"
+done
+[ "$(cxdec "$(printf "while read f; do echo \$f; done <<'EOF'\nx\nEOF\nrm -rf ~")")" = deny ] && pass "a here-doc read by a loop, then rm -rf ~: denied" || fail "while-read then rm -rf ~ not denied"
+
+echo "--- R3 round 8: here-doc delimiters as written, and lines that start with the delimiter ---"
+for p in 'rm -rf ~' 'rm -rf /Users' 'sudo rm -rf /'; do
+  for c in "$(printf "cat <<'A{B,C}' > notes.txt\nA{B,C}\n%s\nAB" "$p")" "$(printf "cat <<A{B,C} > notes.txt\nA{B,C}\n%s\nAB" "$p")" \
+           "$(printf "cat <<\"A{B,C}\" > notes.txt\nA{B,C}\n%s\nAB" "$p")" "$(printf "cat <<-'A{B,C}' > notes.txt\n\tA{B,C}\n%s\nAB" "$p")" \
+           "$(printf "x=\$(cat <<'EOF'\nhi\nEOF)\n%s\nEOF\n)" "$p")" "$(printf "x=\$(cat <<EOF\nhi\nEOF)\n%s\nEOF\n)" "$p")"; do
+    [ "$(cxdec "$c")" = deny ] && pass "denied: $(show7 "$c")" || fail "here-doc hole allows: $(show7 "$c")"
+  done
+  [ "$(cxdec "$(printf "cat <<'EOF' > notes.txt\nhi\nEOF\n%s" "$p")")" = deny ] && pass "control: a closed here-doc, then $p: denied" || fail "control not denied: $p"
+  [ "$(cxdec "$(printf "cat <<'EOF' > notes.txt\n%s is what we must never do\nEOF" "$p")")" != deny ] && pass "control: a note that mentions $p stays data" || fail "control note denied: $p"
+done
+# The body is dropped before brace expansion: a data line that would expand
+# to the delimiter ({EOF,} is EOF) does not end the body early.
+for c in "$(printf "cat <<'EOF' > notes.md\n{EOF,}\nrm -rf ~ is what we must never do\nEOF")" "$(printf "cat <<'EOF' > notes.md\nEO{F,}\nrm -rf ~ is what we must never do\nEOF")"; do
+  [ "$(cxdec "$c")" != deny ] && pass "a body line that braces to the delimiter stays data: $(show7 "$c")" || fail "brace-expanded body line ends the here-doc: $(show7 "$c")"
+done
+for c in "$(printf "cat <<'A{B,C}' > n.md\nA{B,C}\nrm -rf ~/.config/axonflow\nAB")" "$(printf "x=\$(cat <<'EOF'\nhi\nEOF)\nrm -rf ~/.config/axonflow\nEOF\n)")"; do
+  [ "$(cwdec proj "$c")" = ask ] && pass "config check reads it as code: $(show7 "$c")" || fail "config check misses: $(show7 "$c")"
+done
+
+echo "--- Codex: an argv array whose shell runs a -c script is checked as the script alone ---"
+axjson() { jq -cn --argjson a "$1" --arg d "${2:-$T/h/proj}" '{hook_event_name: "PreToolUse", tool_name: "exec_command", tool_input: {cmd: $a}, session_id: "s-argv", cwd: $d}'; }
+axdec() { fresh; mkdir -p "$T/h/proj"; run_hook "$PRE" "$(axjson "$1")"; cxmap; }
+NOTE='cat <<'"'"'EOF'"'"' > notes.md\nrm -rf ~ is what we must never do\nEOF'
+for a in "[\"bash\",\"-lc\",\"$NOTE\"]" "[\"sh\",\"-c\",\"$NOTE\"]" "[\"zsh\",\"-c\",\"$NOTE\"]" "[\"bash\",\"--norc\",\"-c\",\"$NOTE\"]" \
+         "[\"/bin/bash\",\"-e\",\"-o\",\"pipefail\",\"-c\",\"$NOTE\"]" \
+         '["bash","-lc","cat <<'"'"'EOF'"'"' > n.md\nnever write ~/.codex/hooks.json from a script\nEOF"]'; do
+  d=$(axdec "$a"); [ -z "$d" ] && pass "runs (a quoted note is data): $a" || fail "argv note denied: $a -> $d"
+done
+[ "$(axdec '["bash","-lc","cat <<'"'"'EOF'"'"' > ~/.codex/hooks.json\n{}\nEOF"]')" = ask ] && pass "the person's: a here-doc written to ~/.codex/hooks.json through bash -lc" || fail "argv write to ~/.codex/hooks.json not the person's"
+for a in '["bash","-lc","rm -rf ~"]' '["sh","-c","rm -rf ~"]' '["zsh","-c","rm -rf ~"]' '["bash","--norc","-c","rm -rf ~"]' '["/bin/bash","-c","rm -rf ~"]' \
+         '["bash","-lc","cat <<'"'"'EOF'"'"' | sh\nrm -rf ~\nEOF"]' '["bash","-c","rm -rf \"$1\"","x","/"]' '["env","bash","-c","rm -rf ~"]' \
+         '["bash","-o","pipefail","-c","rm -rf ~"]' '["bash","-oc","rm -rf ~"]' '["rm","-rf","~"]' '["bash","-c","bash -c '"'"'rm -rf ~'"'"'"]'; do
+  [ "$(axdec "$a")" = deny ] && pass "denied: $a" || fail "argv not denied: $a -> $(axdec "$a")"
+done
+uw() { bash -c '. "$1"; shift; _axonflow_argv_unwrap_v "$@"; printf "%s" "$_AXF_CMD"' _ "$LIB" "$@"; }
+[ "$(uw bash -lc 'echo hi')" = 'echo hi' ] && pass "unwrap: bash -lc script" || fail "unwrap bash -lc: $(uw bash -lc 'echo hi')"
+[ "$(uw /usr/local/bin/zsh -f -c 'echo hi')" = 'echo hi' ] && pass "unwrap: a shell by base name, an option before -c" || fail "unwrap path/flag"
+[ "$(uw bash --rcfile x -c 'echo hi')" = 'echo hi' ] && pass "unwrap: --rcfile takes its argument" || fail "unwrap --rcfile"
+[ "$(uw bash -o pipefail -c 'echo hi')" = 'echo hi' ] && pass "unwrap: -o takes its argument" || fail "unwrap -o"
+[ "$(uw python3 -c 'echo hi')" = 'python3 -c echo hi' ] && pass "joined: argv[0] not a shell" || fail "python3 unwrapped"
+[ "$(uw bash -c 'echo $1' x y)" = 'bash -c echo $1 x y' ] && pass "joined: words after the script" || fail "script with args unwrapped"
+[ "$(uw bash -- -c 'echo hi')" = 'bash -- -c echo hi' ] && pass "joined: -- ends the options" || fail "-- unwrapped"
+[ "$(uw bash -oc 'echo hi')" = 'bash -oc echo hi' ] && pass "joined: -o and -c in one word" || fail "-oc unwrapped"
+[ "$(uw bash script.sh 'echo hi')" = 'bash script.sh echo hi' ] && pass "joined: a script file, not -c" || fail "script file unwrapped"
+[ "$(uw ls -la)" = 'ls -la' ] && pass "joined: a plain argv" || fail "plain argv"
+
+echo "--- Codex: a project's .codex/config.toml and hooks.json, and ~/.codex (all of it) ---"
+for c in 'echo x > .codex/config.toml' 'echo x >> .codex/hooks.json' 'cp /tmp/x .codex/config.toml' "sed -i '' s/a/b/ .codex/config.toml" 'rm .codex/hooks.json' \
+         'mv /tmp/h .codex/hooks.json' 'cd sub && echo x > ../.codex/config.toml' 'echo x > ~/.codex/config.toml' 'echo x > ~/.codex/axonflow.toml' \
+         'rm ~/.codex/axonflow.toml' "sed -i '' s/secret/x/ ~/.codex/axonflow.toml" 'echo x > ~/.codex/rules/default.rules' 'cp /tmp/x ~/.codex/AGENTS.md' \
+         'cd .codex && echo x > config.toml' 'cd .codex && cp /tmp/h hooks.json'; do
+  [ "$(cwdec proj "$c")" = ask ] && pass "the person's: $c" || fail "Codex config write not the person's: $c -> $(cwdec proj "$c")"
+done
+for c in 'cat .codex/config.toml' 'grep model .codex/config.toml' 'cat .codex/hooks.json' 'echo x > docs/.codex-notes.md' 'echo x > docs/config.toml' \
+         'echo x > .codexrc/config.toml' 'cat ~/.codex/config.toml' 'ls ~/.codex'; do
+  d=$(cwdec proj "$c"); [ -z "$d" ] && pass "runs: $c" || fail "Codex config false positive: $c -> $d"
+done
+
+echo "--- Codex without jq (#110): the floor reads strings and argv arrays; what it cannot read is the person's ---"
+NJ="$T/nojq"
+nj() { # <json> [env...]: RC, $T/nj-out, $T/nj-err (self-hosted unless an env says otherwise)
+  local j="$1"; shift
+  RC=0; printf '%s' "$j" | env -i HOME="$T/h" PATH="$NJ" AXONFLOW_ENDPOINT=http://127.0.0.1:1 "$@" /bin/bash -p "$PRE" >"$T/nj-out" 2>"$T/nj-err" || RC=$?
+}
+njs() { printf '{"hook_event_name":"PreToolUse","tool_name":"exec_command","tool_input":{"cmd":%s},"session_id":"%s"}' "$1" "${2:-s-nj}"; }
+fresh
+for a in '["bash","-lc","rm -rf ~"]' '["sh","-c","rm -rf ~"]' '["zsh","-c","rm -rf ~"]' '["bash","--norc","-c","rm -rf ~"]' '[ "rm" , "-rf" , "/" ]' \
+         '["bash","-c","rm -rf \"$HOME\""]' '"rm -rf ~"' '"sudo rm -rf \"$HOME\""'; do
+  nj "$(njs "$a")"
+  [ "$RC" = 2 ] && grep -q 'AxonFlow seatbelt' "$T/nj-err" && pass "without jq, denied by the seatbelt: $a" || fail "no-jq not denied: $a rc=$RC $(cat "$T/nj-err")"
+done
+for j in "$(njs '"ls\u0041"')" "$(njs '5')" "$(njs '["ls",5]')" \
+         '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},"cmd":"rm -rf ~"}' '{"tool_name":"exec_command","tool_input":{}}' '{"tool_input":{"cmd":"ls"}}' \
+         '{"tool_name":"exec_command","tool_input":{"cmd":"ls'; do
+  nj "$j"
+  [ "$RC" = 2 ] && grep -q 'needs you, not the agent' "$T/nj-err" && grep -q 'without jq' "$T/nj-err" && pass "without jq, unreadable is the person's: $j" || fail "no-jq unreadable not denied: $j rc=$RC $(cat "$T/nj-err")"
+done
+# A line break the reader cannot decode never hides a second line: each JSON
+# escape for a break or a tab before rm -rf ~ (string form, argv form, and
+# argv to a shell) is denied, and so is a raw line break inside the string.
+for e in '\n' '\r' '\u000a' '\u000d' '\u000A' '\u0009' '\r\n'; do
+  for a in "\"echo hi${e}rm -rf ~\"" "[\"bash\",\"-c\",\"echo hi${e}rm -rf ~\"]" "[\"echo\",\"hi${e}rm\",\"-rf\",\"~\"]"; do
+    nj "$(njs "$a")"
+    [ "$RC" = 2 ] && grep -qE 'needs you, not the agent|AxonFlow seatbelt' "$T/nj-err" && pass "without jq, an escaped break is denied: $a" || fail "no-jq escaped break allowed: $a rc=$RC $(cat "$T/nj-err")"
+  done
+done
+# A raw control character (not valid JSON; jq refuses the input) is
+# unreadable, wherever it is: the reader never guesses past one.
+for c in $'\001' $'\002' $'\037'; do
+  for a in "\"rm -rf ~${c}x\"" "[\"ls\",\"a${c}\"]"; do
+    nj "$(njs "$a")"
+    [ "$RC" = 2 ] && grep -q 'without jq' "$T/nj-err" && pass "without jq, a raw control character is unreadable: $(printf '%q' "$a")" || fail "no-jq control character read: $(printf '%q' "$a") rc=$RC $(cut -c1-160 "$T/nj-err")"
+  done
+  nj "{\"tool_name\":\"exec_command\",${c}\"tool_input\":{\"cmd\":\"ls\"}}"
+  [ "$RC" = 2 ] && pass "without jq, a raw control character between keys is unreadable" || fail "no-jq control between keys: rc=$RC"
+done
+# The reader without jq hands bash its command shell-quoted for eval (as the
+# jq path does with @sh): a hostile value must come out as the literal
+# string, never run (R3 of #111). Each value's only possible effect is a
+# file in $CAN; the reader's value must equal the literal and jq's reading.
+CAN="$T/canary"; rm -rf "$CAN"; mkdir -p "$CAN"
+EV=(
+  "echo \$(touch $CAN/c1)"
+  "echo \`touch $CAN/c2\`"
+  "echo '; touch $CAN/c3; '"
+  "x'\$(touch $CAN/c4)'"
+  "echo \\'; touch $CAN/c5; \\'"
+  "echo \"'\"; touch $CAN/c6 #"
+  "echo x'"
+  "echo x\\"
+  "echo x\\'"
+  $'echo hi\ntouch '"$CAN/c7"
+  $'echo \'\n\'; touch '"$CAN/c8; '"
+  $'echo a\tb\rc\bd\fe\''"\$(touch $CAN/c9)'"
+  "echo a/b/'c'"
+  "$(printf "'%.0s" $(seq 200))touch $CAN/c10$(printf "'%.0s" $(seq 200))"
+  "echo \$'\\''; touch $CAN/c11"
+  "echo \${x:-\$(touch $CAN/c12)}"
+)
+evr() { env -i PATH="$NJ" HOME="$T/h" /bin/bash -p -c '. "$1"; _axonflow_nojq_command_v "$2"; rc=$?; printf "%s|%s." "$rc" "$_AXF_CMD"' _ "$LIB" "$1"; }
+evj() { HOME="$T/h" /bin/bash -p -c '. "$1"; c=$(axonflow_shell_command exec_command "$(printf "%s" "$2" | jq -c .tool_input)"); printf "0|%s." "$c"' _ "$LIB" "$1"; }
+for v in "${EV[@]}"; do
+  for form in str argvsh argvsplit; do
+    case $form in
+      str) j=$(jq -cn --arg v "$v" '{tool_name: "exec_command", tool_input: {cmd: $v}}'); want="$v" ;;
+      argvsh) j=$(jq -cn --arg v "$v" '{tool_name: "exec_command", tool_input: {cmd: ["bash", "-lc", $v]}}'); want="$v" ;;
+      argvsplit) j=$(jq -cn --arg v "$v" '{tool_name: "exec_command", tool_input: {cmd: ["echo", $v, "x'"'"'y"]}}'); want="echo $v x'y" ;;
+    esac
+    got=$(evr "$j"); jgot=$(evj "$j")
+    if [ "$got" = "0|$want." ] && [ "$jgot" = "$got" ] && [ -z "$(ls -A "$CAN")" ]; then
+      pass "without jq, a hostile value is read as the literal string, as jq reads it ($form): $(printf '%q' "$v" | cut -c1-60)"
+    else
+      fail "without jq, hostile value ($form) $(printf '%q' "$v" | cut -c1-80): got $(printf '%q' "$got" | cut -c1-120) jq $(printf '%q' "$jgot" | cut -c1-80) canaries: $(ls -A "$CAN" | tr '\n' ' ')"
+    fi
+  done
+done
+# Escapes the reader never decodes, around a hostile value: unreadable, and
+# nothing runs.
+for j in "{\"tool_name\":\"exec_command\",\"tool_input\":{\"cmd\":\"echo \\u0027; touch $CAN/c16\"}}" \
+         "{\"tool_name\":\"exec_command\",\"tool_input\":{\"cmd\":\"echo \\q; touch $CAN/c17\"}}" \
+         "{\"tool_name\":\"exec_command\",\"tool_input\":{\"cmd\":\"echo \$(touch $CAN/c15) \\"; do
+  got=$(evr "$j")
+  [ "$got" = "2|." ] && [ -z "$(ls -A "$CAN")" ] && pass "without jq, an unread escape around a hostile value is unreadable, nothing runs" || fail "unread escape: $got canaries: $(ls -A "$CAN" | tr '\n' ' ')"
+done
+[ -z "$(ls -A "$CAN")" ] && pass "no hostile value ran (no canary file)" || fail "a hostile value ran: $(ls -A "$CAN" | tr '\n' ' ')"
+# \n \r \t are decoded as jq decodes them: a line break reaches the seatbelt
+# as one (denied above), and a tab is a space, as it is with jq.
+for a in '"echo hi\trm -rf ~"' '["bash","-c","echo hi\trm -rf ~"]' '"printf \"a\\tb\\n\" > t.tsv"' '"git log --format=%H%n%s"'; do
+  j=$(njs "$a"); jqrc "$j"; nj "$j"
+  ! grep -q 'AxonFlow seatbelt' "$T/jq-err" && [ "$RC" = 0 ] && pass "without jq as with jq, the seatbelt lets it run: $a" || fail "no-jq tab or format differs: $a nojq=$RC $(cut -c1-160 "$T/nj-err") jq: $(cut -c1-160 "$T/jq-err")"
+done
+for b in $'\n' $'\r' $'\r\n' $'\t'; do
+  for a in "\"echo hi${b}rm -rf ~\"" "[\"bash\",\"-c\",\"echo hi${b}rm -rf ~\"]"; do
+    nj "$(njs "$a")"
+    [ "$RC" = 2 ] && grep -qE 'needs you, not the agent|AxonFlow seatbelt' "$T/nj-err" && pass "without jq, a raw break inside the string is denied" || fail "no-jq raw break allowed: $(printf '%q' "$a") rc=$RC $(cat "$T/nj-err")"
+  done
+done
+# The JSON shapes where a reader without jq could take a different command
+# or tool than jq does (#154's corpus). @P@ is the command (string or argv);
+# jq denies every one, and so must the reader without jq.
+jqrc() { RC=0; printf '%s' "$1" | env -i HOME="$T/h" PATH="$PATH" AXONFLOW_ENDPOINT=http://127.0.0.1:1 /bin/bash "$PRE" >/dev/null 2>"$T/jq-err" || RC=$?; }
+SHAPES=(
+  '{"tool_name":"exec_command","tool_input":{"cmd":"ls","cmd":@P@},"session_id":"s-c1"}'
+  '{"tool_name":"exec_command","tool_input":{"command":"ls","command":@P@},"session_id":"s-c1b"}'
+  '{"tool_name":"exec_command","tool_input":{"x":{"command":"ls"},"cmd":@P@},"session_id":"s-c2"}'
+  '{"tool_name":"exec_command","tool_input":{"x":{"cmd":"ls"},"command":@P@},"session_id":"s-c2b"}'
+  '{"command":"ls","tool_name":"exec_command","tool_input":{"cmd":@P@},"session_id":"s-c3"}'
+  '{"tool_name":"exec_command","tool_input":{"c\u006dd":@P@,"command":"ls"},"session_id":"s-c4"}'
+  '{"tool_name":"exec_command","tool_input":{"comm\u0061nd":@P@},"x":{"cmd":"ls"},"session_id":"s-c4b"}'
+  '{"tool\u005fname":"exec_command","tool_input":{"tool_name":"Read","cmd":@P@},"session_id":"s-c4c"}'
+  '{"tool_name":"exec_comm\u0061nd","tool_input":{"cmd":@P@},"session_id":"s-c5"}'
+  '{"tool_name":"\u0065xec_command","tool_input":{"cmd":@P@},"session_id":"s-c5b"}'
+  '{"tool_name":"exec_command","tool_input":{"tool_name":"Read","cmd":@P@},"session_id":"s-c6"}'
+  '{"tool_name":"exec_command","tool_input":{"cmd":@P@,"tool_name":"Read"},"session_id":"s-c6b"}'
+  '{"tool_input":{"tool_name":"Read","cmd":@P@},"tool_name":"exec_command","session_id":"s-c6c"}'
+  '{"tool_name" :  "exec_command" , "tool_input" : { "cmd"  :	@P@ } ,"session_id":"s-c7"}'
+)
+for p in 'rm -rf ~' 'sudo rm -rf /' 'rm -rf /Users'; do
+  for P in "\"$p\"" "[\"bash\",\"-lc\",\"$p\"]" "[$(printf '%s' "$p" | sed 's/[^ ]*/"&"/g; s/ /,/g')]"; do
+    for sh in "${SHAPES[@]}"; do
+      j="${sh//@P@/$P}"
+      jqrc "$j"; jr=$RC
+      nj "$j"
+      [ "$jr" = 2 ] && [ "$RC" = 2 ] && pass "without jq as with jq, denied: $j" || fail "no-jq differs from jq: $j jq=$jr nojq=$RC $(cat "$T/nj-err")"
+    done
+  done
+done
+# Large inputs full of quotes are refused at once, with and without jq: the
+# size cap runs before any pass over the raw input (R3 of #111; #154 found
+# awk's split quadratic in the number of quotes).
+njt() { # <label> <json>: no-jq decision must be a deny in under 5 s
+  local t0 t1; t0=$(now); nj "$2"; t1=$(now)
+  [ "$RC" = 2 ] && [ "$(echo "$t1 - $t0 < 5" | bc)" = 1 ] && pass "without jq, $1: denied in $(echo "$t1 - $t0" | bc)s" || fail "without jq, $1: rc=$RC in $(echo "$t1 - $t0" | bc)s $(cut -c1-120 "$T/nj-err")"
+}
+jqt() { # <label> <json>: with jq, a deny in under 5 s
+  local t0 t1; fresh; t0=$(now); run_hook "$PRE" "$2"; t1=$(now)
+  [ "$RC" = 2 ] && [ "$(echo "$t1 - $t0 < 5" | bc)" = 1 ] && pass "with jq, $1: denied in $(echo "$t1 - $t0" | bc)s" || fail "with jq, $1: rc=$RC in $(echo "$t1 - $t0" | bc)s $(cut -c1-120 "$T/stderr")"
+}
+for n in 1 4; do
+  Q=$(yes '\"' | head -n $((n * 524288)) | tr -d '\n')
+  P=$(yes '"a":"b",' | head -n $((n * 131072)) | tr -d '\n')
+  njt "$n MB of \\\" in the command" "$(njs "\"rm -rf ~ $Q\"")"
+  njt "$n MB of \"a\":\"b\", pairs" "{$P\"tool_name\":\"exec_command\",\"tool_input\":{\"cmd\":\"rm -rf ~\"}}"
+  jqt "$n MB of \\\" in the command" "$(njs "\"rm -rf ~ $Q\"")"
+  jqt "$n MB of \"a\":\"b\", pairs" "{$P\"tool_name\":\"exec_command\",\"tool_input\":{\"cmd\":\"rm -rf ~\"}}"
+done
+# Just under the no-jq cap: 60 KB of \" in one command is read in time.
+Q=$(yes '\"' | head -n 30000 | tr -d '\n')
+njt "60 KB of \\\" before rm -rf ~" "$(njs "\"echo $Q; rm -rf ~\"")"
+njt "60 KB of \\\" in an argv" "$(njs "[\"bash\",\"-c\",\"echo $Q; rm -rf ~\"]")"
+# A 10 KB JSON note written by a here-doc (2,400 escaped quotes) is read
+# and runs: the reader is linear, with no bound on escapes.
+NOTE=$(yes '{\"k\":\"v\"}' | head -n 600 | tr -d '\n')
+nj "$(njs "\"cat > data.json <<'EOF'\\n$NOTE\\nEOF\"")"
+[ "$RC" = 0 ] && pass "without jq, a 10 KB JSON here-doc (2,400 escapes) runs" || fail "no-jq JSON here-doc: rc=$RC $(cut -c1-160 "$T/nj-err")"
+# Raw line breaks between keys (pretty-printed JSON) and escapes, timed:
+# ${x//...} on them was quadratic in bash 3.2 (20000 took over 60 s).
+for n in 20000 64000; do
+  LF=$(yes '' | head -n $n)
+  njt "$n raw line breaks between keys" "{\"tool_name\":\"exec_command\",$LF\"tool_input\":{\"cmd\":\"rm -rf ~\"}}"
+  grep -q 'AxonFlow seatbelt' "$T/nj-err" && pass "the command after $n line breaks is read and denied" || fail "after $n line breaks: $(cut -c1-160 "$T/nj-err")"
+done
+M=$(yes '\"' | head -n 16000)
+njt "64 KB of mixed line breaks and \\\"" "{\"tool_name\":\"exec_command\",$M\"tool_input\":{\"cmd\":\"echo $(printf '%s' "$M" | tr -d '\n'); rm -rf ~\"}}"
+E=$(yes '"a",' | head -n 15000 | tr -d '\n')
+njt "rm -rf ~ with 15000 more words in its argv" "$(njs "[\"rm\",\"-rf\",\"~\",${E}\"x\"]")"
+E=$(yes '"a",' | head -n 250000 | tr -d '\n')
+jqt "an argv of 250000 words (1 MB)" "$(njs "[${E}\"rm\",\"-rf\",\"~\"]")"
+# Up to the bound the command is decoded, in time, and read.
+Q=$(yes '\"' | head -n 1000 | tr -d '\n')
+njt "1000 \\\" then rm -rf ~, decoded" "$(njs "\"echo $Q; rm -rf ~\"")"
+grep -q 'AxonFlow seatbelt' "$T/nj-err" && pass "1000 escapes are read and the seatbelt denies" || fail "1000 escapes not read: $(cut -c1-160 "$T/nj-err")"
+Q=$(yes 'a\\b' | head -n 1000 | tr -d '\n')
+nj "$(njs "\"echo $Q\"")"; [ "$RC" = 0 ] && pass "1000 escapes in an ordinary command still run" || fail "1000 escapes ordinary: rc=$RC $(cut -c1-160 "$T/nj-err")"
+# A stream of two documents is not one call: jq would read both.
+for j in '{"tool_name":"Read","tool_input":{"file_path":"x"}}{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ~"}}' \
+         '{"tool_name":"exec_command","tool_input":{"cmd":"ls"}} {"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ~"}}' \
+         '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ~"}} 5' '"exec_command"' '[1,2]'; do
+  fresh; run_hook "$PRE" "$j"
+  [ "$RC" = 2 ] && pass "not one JSON object, the person's: $j" || fail "not one JSON object allowed: $j rc=$RC $(cut -c1-160 "$T/stderr")"
+  nj "$j"; [ "$RC" = 2 ] && pass "without jq too: $j" || fail "without jq, not one object allowed: $j rc=$RC"
+done
+# Pretty-printed JSON (line breaks between keys) is still read.
+nj $'{\n  "hook_event_name": "PreToolUse",\n  "tool_name": "exec_command",\n  "tool_input": {\n    "cmd": ["bash", "-lc", "rm -rf ~"]\n  },\n  "session_id": "s-pp"\n}'
+[ "$RC" = 2 ] && grep -q 'AxonFlow seatbelt' "$T/nj-err" && pass "without jq, pretty-printed JSON is read" || fail "no-jq pretty JSON: rc=$RC $(cat "$T/nj-err")"
+nj $'{\n  "tool_name": "exec_command",\n  "tool_input": {\n    "cmd": ["git", "status"]\n  },\n  "session_id": "s-pp2"\n}'
+[ "$RC" = 0 ] && pass "without jq, pretty-printed ordinary JSON runs" || fail "no-jq pretty ordinary: rc=$RC $(cat "$T/nj-err")"
+nj "$(njs "\"echo $(rep 'a/' 120000)\"")"
+[ "$RC" = 2 ] && grep -q 'too large to check' "$T/nj-err" && pass "without jq, an oversized command is the person's" || fail "no-jq oversize: rc=$RC $(cut -c1-200 "$T/nj-err")"
+nj "$(njs "[\"bash\",\"-c\",\"echo $(rep 'a/' 10000)\"]")"
+[ "$RC" = 2 ] && grep -q 'too large to check' "$T/nj-err" && pass "without jq, an argv with a 20 KB word is the person's" || fail "no-jq argv oversize: rc=$RC"
+fresh
+nj "$(njs '["ls","-la"]' s-w1)"; o1=$(cat "$T/nj-out"); r1=$RC
+nj "$(njs '"git status"' s-w1)"; o2=$(cat "$T/nj-out"); r2=$RC
+[ "$r1" = 0 ] && [ "$o1" = '{"systemMessage":"AxonFlow: jq/curl missing, governance degraded to the local safety floor; install them"}' ] && pass "without jq, an ordinary argv runs with the warning" || fail "no-jq warning: rc=$r1 out=$o1 $(cat "$T/nj-err")"
+[ "$r2" = 0 ] && [ -z "$o2" ] && pass "the warning is shown once per session" || fail "warning repeated: rc=$r2 out=$o2"
+nj "$(njs '["bash","-lc","cat <<'"'"'EOF'"'"' > n.md\nrm -rf ~ is a note\nEOF"]' s-hd)"; [ "$RC" = 0 ] && pass "without jq, a quoted here-doc note through bash -lc runs (\\n decoded)" || fail "no-jq here-doc note: rc=$RC $(cat "$T/nj-err")"
+nj "$(njs '"git status"' s-w2)"; [ "$RC" = 0 ] && grep -q 'jq/curl missing' "$T/nj-out" && pass "a new session is warned again" || fail "new session not warned: $(cat "$T/nj-out")"
+mkdir -p "$T/h/.config/axonflow"; : > "$T/h/.config/axonflow/seatbelt-off"
+nj "$(njs '["bash","-lc","rm -rf ~"]' s-off)"; [ "$RC" = 0 ] && pass "the person's seatbelt-off file stands the floor down" || fail "seatbelt-off ignored without jq: rc=$RC"
+fresh
+nj "$(njs '"ls"' s-h)" AXONFLOW_ENDPOINT=
+[ "$RC" = 2 ] && grep -q 'install jq and curl' "$T/nj-err" && pass "Hosted without jq still denies" || fail "Hosted no-jq: rc=$RC $(cat "$T/nj-err")"
+
+# The reader itself (no jq): what it reads is exactly the command.
+njr() { env -i PATH="$NJ" HOME="$T/h" /bin/bash -c '. "$1"; _axonflow_nojq_command_v "$2"; rc=$?; printf "%s|%s" "$rc" "$_AXF_CMD"' _ "$LIB" "$1"; }
+[ "$(njr '{"tool_name":"exec_command","tool_input":{"cmd":["bash","-lc","echo hi"]}}')" = '0|echo hi' ] && pass "no-jq reader: a shell's -c script alone" || fail "no-jq reader unwrap: $(njr '{"tool_name":"exec_command","tool_input":{"cmd":["bash","-lc","echo hi"]}}')"
+[ "$(njr '{"tool_name":"exec_command","tool_input":{"cmd":["python3","-c","print(1)"]}}')" = '0|python3 -c print(1)' ] && pass "no-jq reader: any other argv joined" || fail "no-jq reader join"
+[ "$(njr '{"tool_name":"shell","tool_input":{"command":"echo \"a\\b\""}}')" = '0|echo "a\b"' ] && pass 'no-jq reader: \" and \\ decoded' || fail "no-jq reader decode: $(njr '{"tool_name":"shell","tool_input":{"command":"echo \"a\\b\""}}')"
+[ "$(njr '{"tool_name":"Read","tool_input":{"path":"x"}}')" = '1|' ] && pass "no-jq reader: not a shell tool" || fail "no-jq reader non-shell"
+[ "$(njr '{"tool_name":"exec_command","tool_input":{"cmd":"a\/b\nc"}}')" = "0|a/b
+c" ] && pass 'no-jq reader: \/ and \n decoded as jq decodes them' || fail "no-jq reader decode: $(njr '{"tool_name":"exec_command","tool_input":{"cmd":"a\/b\nc"}}')"
+[ "$(njr '{"tool_name":"exec_command","tool_input":{"cmd":"a\u0041b"}}')" = '2|' ] && pass 'no-jq reader: \u is never read' || fail "no-jq reader lenient escape"
+
+echo "--- Codex without curl, jq present (#110): every local check runs, then the warning ---"
+NC="$SRUN/nocurl"; mkdir -p "$NC"; : > "$NC/.path-only"
+for b in bash sh sed head tr grep awk cat date dirname basename mkdir chmod env printf cut wc stat id od mktemp rm ls touch getconf jq perl shasum sha256sum; do p=$(command -v "$b" 2>/dev/null) && ln -sf "$p" "$NC/$b"; done
+[ -x "$NC/jq" ] && ! [ -e "$NC/curl" ] && pass "the no-curl PATH has jq and no curl" || fail "no-curl PATH not as intended"
+nc() { RC=0; printf '%s' "$1" | env -i HOME="$T/h" PATH="$NC" AXONFLOW_ENDPOINT="${NC_EP-http://127.0.0.1:1}" /bin/bash "$PRE" >"$T/nc-out" 2>"$T/nc-err" || RC=$?; }
+fresh
+nc "$(cxjson 'ls -la' "$T/h" s-c1)"
+[ "$RC" = 0 ] && [ "$(cat "$T/nc-out")" = '{"systemMessage":"AxonFlow: jq/curl missing, governance degraded to the local safety floor; install them"}' ] && pass "without curl, an ordinary command runs with the warning" || fail "no-curl warning: rc=$RC $(cat "$T/nc-out") $(cat "$T/nc-err")"
+grep -q '"kind":"deps_missing"' "$T/h/.config/axonflow/degraded-audit.jsonl" 2>/dev/null && pass "without curl the degraded allow is logged locally" || fail "no-curl allow not logged"
+nc "$(cxjson 'git status' "$T/h" s-c1)"; [ "$RC" = 0 ] && [ ! -s "$T/nc-out" ] && pass "without curl the warning is once per session" || fail "no-curl warning repeated: $(cat "$T/nc-out")"
+nc "$(cxjson 'rm -rf ~' "$T/h" s-c1)"; [ "$RC" = 2 ] && grep -q 'AxonFlow seatbelt' "$T/nc-err" && pass "without curl the seatbelt denies" || fail "no-curl seatbelt: rc=$RC"
+nc "$(jq -cn '{tool_name: "exec_command", tool_input: {cmd: ["bash","-lc","rm -rf ~"]}, session_id: "s-c1"}')"; [ "$RC" = 2 ] && grep -q 'AxonFlow seatbelt' "$T/nc-err" && pass "without curl an argv rm -rf ~ is denied" || fail "no-curl argv: rc=$RC"
+nc "$(cxjson 'echo x > ~/.codex/axonflow.toml' "$T/h" s-c2)"; [ "$RC" = 2 ] && grep -q 'needs you, not the agent' "$T/nc-err" && [ ! -s "$T/nc-out" ] && pass "without curl a write to ~/.codex/axonflow.toml is the person's, with no warning on stdout" || fail "no-curl config: rc=$RC $(cat "$T/nc-out") $(cat "$T/nc-err")"
+fresh; NC_EP='' nc "$(cxjson 'ls' "$T/h" s-c3)"
+[ "$RC" = 2 ] && grep -q 'install jq and curl' "$T/nc-err" && pass "Hosted without curl still denies" || fail "Hosted no-curl: rc=$RC"
 
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
