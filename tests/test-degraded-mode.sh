@@ -152,7 +152,13 @@ echo "--- a throttle stamp gates nothing: every call is checked (a stamp is a fi
 fresh; link
 mkdir -p "$T/h/.cache/axonflow" "$T/bin"
 # A curl that records each call and fails: the call must still be attempted.
-printf '#!/bin/sh\necho called >> "%s/curl.calls"\nexit 7\n' "$T" > "$T/bin/curl"; chmod +x "$T/bin/curl"
+# The post hook sends its audit call from a background subshell that can
+# outlive the hook, so a check on that call races it. scan_sent asks for the
+# output scan, which the hook sends before it exits; no_request waits out a
+# background call before it says none was made.
+scan_sent() { [ -f "$T/curl.calls" ] && grep -q 'hook-scan' "$T/curl.calls"; }
+no_request() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/curl.calls" ] && return 1; sleep 0.1; done; return 0; }
+printf '#!/bin/sh\nprintf "called %%s\\n" "$*" >> "%s/curl.calls"\nexit 7\n' "$T" > "$T/bin/curl"; chmod +x "$T/bin/curl"
 for stamp in "9999999999 per_minute" "$(( $(date -u +%s) + 45 )) per_minute" "$(( $(date -u +%s) + 600 )) monthly_governed_events"; do
   rm -f "$T/curl.calls"
   echo "$stamp" > "$T/h/.cache/axonflow/throttle-until"
@@ -161,7 +167,7 @@ for stamp in "9999999999 per_minute" "$(( $(date -u +%s) + 45 )) per_minute" "$(
   [ "$RC" = 2 ] && grep -q 'could not be reached' "$T/stderr" && pass "stamp '${stamp#* }': an unreachable Hosted agent still blocks" || fail "stamp '${stamp#* }': rc=$RC $(cat "$T/stderr")"
   rm -f "$T/curl.calls"
   run_hook "$POST" '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},"tool_response":{"stdout":"x"}}' PATH="$T/bin:$PATH"
-  [ -f "$T/curl.calls" ] && pass "stamp '${stamp#* }': the output scan is still sent" || fail "stamp '${stamp#* }' skipped the output scan"
+  scan_sent && pass "stamp '${stamp#* }': the output scan is still sent" || fail "stamp '${stamp#* }' skipped the output scan"
 done
 [ ! -f "$T/h/.config/axonflow/degraded-audit.jsonl" ] || ! grep -q '"kind":"limit"' "$T/h/.config/axonflow/degraded-audit.jsonl" \
   && pass "a stamp alone never produces a degraded call" || fail "a stamp produced a degraded call"
@@ -271,7 +277,7 @@ done
 echo "--- a session that ran linked never falls back to ungoverned (credential removed or tampered) ---"
 fresh; link
 mkdir -p "$T/bin"
-printf '#!/bin/sh\necho called >> "%s/curl.calls"\nexit 7\n' "$T" > "$T/bin/curl"; chmod +x "$T/bin/curl"
+printf '#!/bin/sh\nprintf "called %%s\\n" "$*" >> "%s/curl.calls"\nexit 7\n' "$T" > "$T/bin/curl"; chmod +x "$T/bin/curl"
 run_hook "$PRE" "$(exec_json 'ls' s-linked)" PATH="$T/bin:$PATH"
 [ -f "$T/h/.config/axonflow/linked-sessions/s-linked" ] && pass "a linked session is recorded" || fail "no linked-session marker"
 for tamper in remove chmod expire endpoint movedir; do
@@ -350,9 +356,9 @@ for case_ in "fresh:200:0:gate" "forged:9999999999:0:check" "far:400:0:check" "s
   rm -f "$T/curl.calls"
   run_hook "$POST" '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},"tool_response":{"stdout":"x"},"session_id":"s-a-post"}' PATH="$T/bin:$PATH"
   if [ "$want" = gate ]; then
-    [ ! -f "$T/curl.calls" ] && pass "$name auth stamp: post hook stays silent" || fail "$name auth stamp: post hook sent a request"
+    no_request && pass "$name auth stamp: post hook stays silent" || fail "$name auth stamp: post hook sent a request"
   else
-    [ -f "$T/curl.calls" ] && pass "$name auth stamp: post hook scans again" || fail "$name auth stamp: post hook skipped the scan"
+    scan_sent && pass "$name auth stamp: post hook scans again" || fail "$name auth stamp: post hook skipped the scan"
   fi
 done
 
@@ -549,9 +555,10 @@ done
 PRE_CMD=$(jq -r 'first(.. | objects | select(has("command")) | .command | select(test("pre-tool-check")))' "$PLUGIN_DIR/hooks/hooks.json")
 printf 'exit 0\n' > "$T/bashenv-exit.sh"
 fresh
-o=$(printf '%s' "$(exec_json 'rm -rf ~')" | (cd "$PLUGIN_DIR" && env HOME="$T/h" BASH_ENV="$T/bashenv-exit.sh" ENV="$T/bashenv-exit.sh" /bin/sh -c "$PRE_CMD" 2>"$T/stderr")); rc=$?
+exec_json 'rm -rf ~' > "$T/bashenv-in.json"
+o=$(cd "$PLUGIN_DIR" && env HOME="$T/h" BASH_ENV="$T/bashenv-exit.sh" ENV="$T/bashenv-exit.sh" /bin/sh -c "$PRE_CMD" <"$T/bashenv-in.json" 2>"$T/stderr"); rc=$?
 [ "$rc" = 2 ] && grep -q 'AxonFlow seatbelt: blocked' "$T/stderr" && pass "the hooks.json command ignores BASH_ENV: the seatbelt still denies" || fail "BASH_ENV changed the answer: rc=$rc"
-o=$(printf '%s' "$(exec_json 'rm -rf ~')" | env HOME="$T/h" BASH_ENV="$T/bashenv-exit.sh" /bin/bash "$PRE" 2>/dev/null); rc=$?
+o=$(env HOME="$T/h" BASH_ENV="$T/bashenv-exit.sh" /bin/bash "$PRE" <"$T/bashenv-in.json" 2>/dev/null); rc=$?
 [ "$rc" = 0 ] && [ -z "$o" ] && pass "control: plain bash runs BASH_ENV (exit 0, no answer)" || fail "BASH_ENV control did not bite: rc=$rc"
 # A PATH the hook inherits is not searched: a planted jq or curl never runs.
 mkdir -p "$T/evil"
