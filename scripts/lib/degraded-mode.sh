@@ -799,9 +799,13 @@ _axonflow_config_dir() {
 _axonflow_lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 _axonflow_names_dir_with_write() {
-  local t="$1" d="$2"
-  [ -n "$d" ] && [ "$d" != / ] && [ "$d" != "$(_axonflow_lc "$HOME")" ] || return 1
+  local t="$1" d="$2" h
+  h=$(_axonflow_lc "$HOME")
+  [ -n "$d" ] && [ "$d" != / ] && [ "$d" != "$h" ] || return 1
   case "$t" in *"$d"|*"$d"/|*"$d"[[:space:]\;\&\|\)\<\>\`\'\"]*|*"$d"/[[:space:]\;\&\|\)\<\>\`\'\"]*) ;; *) return 1 ;; esac
+  # The verb is looked for with the home directory written as ~ again: a
+  # home such as /Users/cp is not a write.
+  [ -n "$h" ] && [ "$h" != / ] && t="${t//"$h"/\~}"
   printf '%s' "$t" | grep -Eq '(^|[^A-Za-z0-9_.-])(mv|rm|rmdir|cp|ln|chmod|chown|chflags|tar|rsync|unlink|trash|install)([^A-Za-z0-9_.-]|$)'
 }
 
@@ -1287,12 +1291,15 @@ _axonflow_protected_shell() {
 # Matched on the whole command text (quotes and backslashes removed), so it
 # is found inside `bash -c`, `eval` or a chain.
 axonflow_governance_off_reason() {
-  local cmd text dir hit cwd="${3:-}" write='(^|[^a-z_-])(rm|mv|cp|ln|chmod|chown|sed|perl|tee|truncate|touch|install|dd|python3?|node|ruby)([^a-z_-]|$)|>'
+  local cmd text wtext dir hit cwd="${3:-}" write='(^|[^a-z_-])(rm|mv|cp|ln|chmod|chown|sed|perl|tee|truncate|touch|install|dd|python3?|node|ruby)([^a-z_-]|$)|>'
   cmd=$(axonflow_shell_command "$1" "$2") || return 1
   # One reading of the command for every text check: #136's canonical form
   # (quotes, escapes, ANSI-C and $'' strings, here-doc bodies resolved).
   text=$(_axonflow_canon_cmd "$cmd")
   text=$(printf '%s' "$text" | tr -d "\"'\\\\")
+  # The write verbs are looked for before ~ and $HOME are spelled out: a
+  # home directory such as /home/node or /Users/cp is not a write.
+  wtext=$(_axonflow_lc "$text")
   text=$(_axonflow_lc "$(axonflow_normalize_paths "$text")")
   dir=$(_axonflow_lc "$(cd "${BASH_SOURCE[0]%/*}/.." 2>/dev/null && pwd)")
   if printf '%s' "$text" | grep -Eq 'axonflow-off\.sh[^;&|]*(^|[^a-z])off([^a-z]|$)'; then
@@ -1317,7 +1324,7 @@ axonflow_governance_off_reason() {
   if printf '%s' "$text" | grep -Eq '(^|[^a-z_-])codex[[:space:]]+(plugin|mcp)[[:space:]]+remove([^a-z]|$)' && printf '%s' "$text" | grep -qi 'axonflow'; then
     printf 'off|it removes AxonFlow from Codex'; return 0
   fi
-  if printf '%s' "$text" | grep -Eq '\.codex/(hooks\.json|config\.toml)' && { printf '%s' "$text" | grep -Eq "$write" || _axonflow_cmd_writes "$cmd"; }; then
+  if printf '%s' "$text" | grep -Eq '\.codex/(hooks\.json|config\.toml)' && { printf '%s' "$wtext" | grep -Eq "$write" || _axonflow_cmd_writes "$cmd"; }; then
     printf "off|it changes Codex's hook configuration"; return 0
   fi
   # Where Codex installs plugins, and the plugin's marketplace copy: the
@@ -1325,11 +1332,11 @@ axonflow_governance_off_reason() {
   local h p
   h=$(_axonflow_lc "$(axonflow_normalize_paths "$HOME")")
   for p in "$h/.codex/plugins" "$h/.axonflow/codex-marketplace" "axonflow-codex-marketplace"; do
-    if printf '%s' "$text" | grep -Fq "$p" && { printf '%s' "$text" | grep -Eq "$write" || _axonflow_cmd_writes "$cmd"; }; then
+    if printf '%s' "$text" | grep -Fq "$p" && { printf '%s' "$wtext" | grep -Eq "$write" || _axonflow_cmd_writes "$cmd"; }; then
       printf 'off|it changes the installed AxonFlow plugin'; return 0
     fi
   done
-  if printf '%s' "$text" | grep -Fq "$dir" && { printf '%s' "$text" | grep -Eq "$write" || _axonflow_cmd_writes "$cmd"; } \
+  if printf '%s' "$text" | grep -Fq "$dir" && { printf '%s' "$wtext" | grep -Eq "$write" || _axonflow_cmd_writes "$cmd"; } \
     && ! printf '%s' "$text" | grep -Eq "^node $dir/hosted-link\.mjs( --help)?\$"; then
     printf 'off|it changes the installed AxonFlow plugin'; return 0
   fi
