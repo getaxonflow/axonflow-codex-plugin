@@ -157,7 +157,7 @@ mkdir -p "$T/h/.cache/axonflow" "$T/bin"
 # output scan, which the hook sends before it exits; no_request waits out a
 # background call before it says none was made.
 scan_sent() { [ -f "$T/curl.calls" ] && grep -q 'hook-scan' "$T/curl.calls"; }
-no_request() { local i; for i in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/curl.calls" ] && return 1; sleep 0.1; done; return 0; }
+no_request() { local _; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T/curl.calls" ] && return 1; sleep 0.1; done; return 0; }
 printf '#!/bin/sh\nprintf "called %%s\\n" "$*" >> "%s/curl.calls"\nexit 7\n' "$T" > "$T/bin/curl"; chmod +x "$T/bin/curl"
 for stamp in "9999999999 per_minute" "$(( $(date -u +%s) + 45 )) per_minute" "$(( $(date -u +%s) + 600 )) monthly_governed_events"; do
   rm -f "$T/curl.calls"
@@ -688,7 +688,7 @@ for c in "find ~ -name '*.json' -delete" "find ~ -iname '*.JSONL' -delete" "find
          "cd ~ && find . -not -name '*.pyc' -delete" "cd ~ && find . -name '*.pyc' -o -name '*.pyo' -delete"; do
   [ "$(v5 "$c")" = person ] && pass "needs the person: $c" || fail "find not denied: $c -> $(v5 "$c")"
 done
-for c in "find ~ -name '*.pyc' -delete" "find ~ -name '*.json' -print" "find ~/proj -name '*.json' -delete" "find . -name '*-linked' -delete"; do
+for c in "find ~ -name '*.pyc' -delete" "find ~ -name '*.json' -print" "find ~/proj -name '*.json' -delete" "find . -name '*-tmp' -delete"; do
   [ "$(v5 "$c")" = allow ] && pass "control, runs: $c" || fail "find false positive: $c -> $(v5 "$c")"
 done
 # The seatbelt's find anchor: an exempt tail is an extension or a whole name.
@@ -829,6 +829,59 @@ for hd in node a.mv9s7n cp dd.1 Users/rm ln-x.tee; do
   done
 done
 rm -rf -- "$T/hv"
+
+echo "--- round 6 (#136 b830526), rule G: a glob is read as the names it can expand to ---"
+# shellcheck disable=SC2088 # a literal ~: the hook expands it
+P6='~/.codex/plugins/axonflow/scripts'
+for c in "node $P6/*.mjs --unlink" "node scripts/h*.mjs --unlink" "node scripts/hosted-l?nk.mjs --unlink" "node scripts/hosted-[l]ink.mjs --unlink" \
+         "node ~/.cod*/plugins/axon*/scripts/h*.mjs --unlink" "node scripts/hosted-{link,x}.mjs --unlink" \
+         "node scripts/hosted-link.mjs \$'--unl\\x69nk'" "node scripts/\$'hosted-l\\151nk.mjs' --unlink" "./scripts/h* --unlink" "bun scripts/x.mjs --unlink"; do
+  [ "$(v5 "$c")" = person ] && pass "needs the person: $(show5 "$c")" || fail "glob or escaped unlink not denied: $(show5 "$c") -> $(v5 "$c")"
+done
+for c in "find ~ \\( -name '*nked' -o -name '*-codex.json' \\) -print0 | xargs -0 rm -f" "find ~ -name '*nked' | xargs rm" \
+         "find ~ -not -name '*.pyc' -print0 | xargs -0 rm" "find ~/.config -type f | xargs -I{} mv {} /tmp" "find ~ -name '*.json' | sort | xargs rm" \
+         'rm -rf ~/.con* ~/.cac*' 'cp -R s/cfg/ ~/.con*' 'mv ~/.con*/axonflow /tmp' 'touch ~/.c*/axon*/seatbelt-off' \
+         'rm -rf ~/.con{fig,x}' 'rm ~/.config/axonflow/*nked' 'cd /tmp && rm -f *nked' "find . -name '*-linked' -delete" 'rm -f ~/.cache/*/throttle-*' 'echo x > ~/.c*/axonflow/seatbelt-off' \
+         'cd s && find . | cpio -pdm ~' 'cd s && pax -rw . ~' 'rsync -a s/ /System/Volumes/Data$HOME/' "find ~/.c* -name '*.json' -delete" \
+         "echo x > $P6/h*.sh" 'echo x > ~/.cod*/plugins/axon*/scripts/pre-tool-check.sh' 'rm -rf ~/.codex' 'rm -rf ~/.cod*' 'mv ~/.codex /tmp/x'; do
+  [ "$(v5 "$c")" = person ] && pass "needs the person: $(show5 "$c")" || fail "glob path, xargs or copy not denied: $(show5 "$c") -> $(v5 "$c")"
+done
+for c in 'find . -name "*.go" | xargs grep foo' "find src -name '*.o' | xargs rm" "find ~ -name '*.pyc' | xargs rm" 'ls *.json' 'cat *.mjs' \
+         'rm -f *.log' 'ls ~/.c*' 'ls ~/.config' 'ls -la ~/.cache' 'du -sh ~/.cache' 'ls ~/.codex' 'ls ~/.codex/plugins' "find . -name '*-tmp' -delete" \
+         'find . | cpio -o > a.cpio' 'pax -rw . /tmp/x' 'node build.mjs' 'npm unlink' 'find ~ -not -name x | xargs grep foo' 'ls s*' 'cat d*' 'ls -d i*' \
+         'mkdir -p ~/.codex/rules' 'rm -rf ~/proj/build'; do
+  [ "$(v5 "$c")" = allow ] && pass "control, runs: $c" || fail "round 6 false positive: $c -> $(v5 "$c")"
+done
+[ "$(v5 'ls ~/.config/axonflow')" = person ] && pass "a read of AxonFlow's own directory still needs the person" || fail "AxonFlow dir read not denied"
+# Each of these reaches only one reading: a brace list in a path word, a glob
+# read of AxonFlow's own directory, a glob of the plugin's own root.
+for c in 'rm -rf ~/.c{onfig,ache}/axon*' 'ls ~/.con*/axonflow' 'ls ~/.c*/axon*' "echo x > ${PLUGIN_DIR%?}*/scripts/pre-tool-check.sh"; do
+  [ "$(v5 "$c")" = person ] && pass "needs the person: $c" || fail "round 6 reading not denied: $c -> $(v5 "$c")"
+done
+
+echo "--- round 6, rule H: a here-doc opens only at the top of a command ---"
+for c in "$(printf "echo \${x:- <<'EOF' }\nrm -rf ~\nEOF")" "$(printf "echo \${x/ <<'EOF' /}\nrm -rf ~\nEOF")" "$(printf "echo \$((1<<'EOF'))\nrm -rf ~\nEOF")" \
+         "$(printf "echo \"\$(echo <<'EOF')\"\nrm -rf ~\nEOF")" "$(printf "echo \`cat <<'EOF'\`\nrm -rf ~\nEOF")" "$(printf "(cat <<'EOF')\nrm -rf ~\nEOF")" \
+         "$(printf "cat <<'EOF' | \$'\\\\x62ash'\nrm -rf ~\nEOF")" "$(printf "\$'\\\\142ash' <<'EOF'\nrm -rf ~\nEOF")" \
+         "$(printf "cat <<'EOF'\nrm -rf ~\nEOF\necho \"")" "$(printf "cat <<'EOF'\nrm -rf ~\nEOF\necho \$(")" "$(printf "cat <<'EOF'\nrm -rf ~\nEOF\necho 'x")" \
+         "$(printf "cat <<'EOF' | tcsh\nrm -rf ~\nEOF")" "$(printf "cat <<'EOF' | busybox ash\nrm -rf ~\nEOF")" \
+         "$(printf 'r\\\nm -rf ~')" 'rm${IFS}-rf${IFS}~' 'find${IFS}~${IFS}-delete' 'busybox rm -rf ~' "busybox sh -c 'rm -rf ~'" \
+         'rm -rf //' 'rm -rf /Users//someone' 'rm -rf /Users/./someone' 'rm -rf /System/Volumes/Data/Users/someone'; do
+  [ "$(v5 "$c")" = seatbelt ] && pass "seatbelt denies: $(show5 "$c")" || fail "round 6 not denied: $(show5 "$c") -> $(v5 "$c")"
+done
+for c in "$(printf "x=\$((1<<2)); cat <<'EOF'\nrm -rf ~\nEOF")" "$(printf "x=\$(cat <<'EOF'\nrm -rf ~\nEOF\n)")" "$(printf "echo \$[1<<2]; cat <<'EOF' > n.md\nrm -rf ~\nEOF")" \
+         "$(printf "echo \${x:-a}; cat <<'EOF' > n.md\nrm -rf ~\nEOF")" 'rm -rf /tmp//build' 'rm -rf ./build/./out' "printf '%s\\n' \$'a\\tb'"; do
+  [ "$(v5 "$c")" != seatbelt ] && pass "control, seatbelt passes: $(show5 "$c")" || fail "round 6 seatbelt false positive: $(show5 "$c")"
+done
+
+echo "--- round 6: an inherited load guard, and a library cut before its sentinel ---"
+fresh; run_p "$PRE" "$(exec_json 'rm -rf ~')" _AXONFLOW_DEGRADED_LOADED=1
+[ "$RC" = 2 ] && grep -q 'AxonFlow seatbelt' "$T/p-err" && pass "an inherited _AXONFLOW_DEGRADED_LOADED does not skip the library" || fail "loaded-guard env: rc=$RC $(cat "$T/p-err")"
+stage st-cut; sed '/^axonflow_degraded_lib_end()/d' "$PLUGIN_DIR/scripts/lib/degraded-mode.sh" > "$T/st-cut/scripts/lib/degraded-mode.sh"
+grep -q '^axonflow_degraded_lib_end()' "$T/st-cut/scripts/lib/degraded-mode.sh" && fail "cut fixture still has the sentinel" || pass "fixture: the library ends before its sentinel"
+fresh; run_p "$T/st-cut/scripts/pre-tool-check.sh" "$(exec_json 'ls')"
+[ "$RC" = 2 ] && grep -q 'failed to load' "$T/p-err" && pass "a library cut before its sentinel denies" || fail "st-cut: rc=$RC $(cat "$T/p-err")"
+rm -rf -- "${T:?}/st-cut"
 
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
