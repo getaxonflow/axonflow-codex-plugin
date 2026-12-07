@@ -425,7 +425,7 @@ for c in \
   "$(printf 'cat > notes.md <<%sEOF%s\nrm -rf ~ is what we must never do\nEOF' "'" "'")" 'git commit -m "$(printf "%%s" "rm -rf /")"' \
   'echo "$(date) rm -rf / is blocked"' 'rsync -a --delete build/ /tmp/site/' 'echo ~/x | xargs rm -f' 'sudo chown -R $(whoami) /usr/local' \
   "find ~ -name '*.pyc' -delete" 'find ~ -name __pycache__ -exec rm -rf {} +' "find ~ -path '*/node_modules' -exec rm -rf {} +" \
-  "find ~ -regex '.*\.pyc' -delete" "find ~ -name '*~' -delete" "find ~ -name '*.log' | xargs rm -f"
+  "find ~ -regex '.*\.pyc' -delete" "find ~ -name '*.log' | xargs rm -f"
 do
   if HOME="$HOME_FOR_LIB" bash -c '. "$1"; axonflow_catastrophic_reason Bash "$(jq -cn --arg c "$2" "{command: \$c}")"' _ "$LIB" "$c" >/dev/null; then
     fail "false positive: $c"
@@ -603,13 +603,13 @@ echo "--- round 4b: the libraries load whole, or the call is denied ---"
 rm -rf -- "$T/plug"; mkdir -p "$T/plug"; cp -R "$PLUGIN_DIR/scripts" "$T/plug/"
 rm -f "$T/plug/scripts/lib/degraded-mode.sh"
 fresh; run_hook "$T/plug/scripts/pre-tool-check.sh" "$(exec_json 'ls')"
-[ "$RC" = 2 ] && grep -q 'the plugin is incomplete (scripts/lib/degraded-mode.sh is missing)' "$T/stderr" && pass "a missing degraded-mode lib denies" || fail "missing lib: rc=$RC $(cat "$T/stderr")"
+[ "$RC" = 2 ] && grep -q 'the AxonFlow hook failed to load (scripts/lib/degraded-mode.sh is missing)' "$T/stderr" && pass "a missing degraded-mode lib denies" || fail "missing lib: rc=$RC $(cat "$T/stderr")"
 n=$(wc -l < "$LIB"); head -n "$((n / 2))" "$LIB" > "$T/plug/scripts/lib/degraded-mode.sh"
 fresh; run_hook "$T/plug/scripts/pre-tool-check.sh" "$(exec_json 'ls')"
-[ "$RC" = 2 ] && grep -q 'the plugin is incomplete (axonflow_[a-z_]* is not defined)' "$T/stderr" && pass "a half-loaded lib denies, naming a missing function" || fail "half lib: rc=$RC $(cat "$T/stderr")"
+[ "$RC" = 2 ] && grep -q 'the AxonFlow hook failed to load (scripts/lib/degraded-mode.sh)' "$T/stderr" && pass "a half-loaded lib denies, naming the library" || fail "half lib: rc=$RC $(cat "$T/stderr")"
 cp "$LIB" "$T/plug/scripts/lib/degraded-mode.sh"; : > "$T/plug/scripts/upgrade-prompt.sh"
 fresh; run_hook "$T/plug/scripts/pre-tool-check.sh" "$(exec_json 'ls')" AXONFLOW_ENDPOINT=http://127.0.0.1:1 AXONFLOW_AUTH=dGVzdDp0ZXN0
-[ "$RC" = 2 ] && grep -q 'axonflow_throttle_active is not defined' "$T/stderr" && pass "an empty upgrade-prompt.sh denies" || fail "empty upgrade-prompt: rc=$RC $(cat "$T/stderr")"
+[ "$RC" = 2 ] && grep -q 'failed to load (scripts/upgrade-prompt.sh)' "$T/stderr" && pass "an empty upgrade-prompt.sh denies" || fail "empty upgrade-prompt: rc=$RC $(cat "$T/stderr")"
 rm -rf -- "$T/plug"
 # bash 3.2 in POSIX mode stops reading a file at a process substitution, so
 # every function after it would be missing. A lib that uses one still loads
@@ -617,7 +617,7 @@ rm -rf -- "$T/plug"
 rm -rf -- "$T/plug"; mkdir -p "$T/plug"; cp -R "$PLUGIN_DIR/scripts" "$T/plug/"
 { head -n 1 "$LIB"; printf '_axf_px_probe() { while read -r _; do :; done < <(true); }\n'; tail -n +2 "$LIB"; } > "$T/plug/scripts/lib/degraded-mode.sh"
 fresh; o=$(printf '%s' "$(exec_json 'rm -rf ~')" | env HOME="$T/h" POSIXLY_CORRECT=1 /bin/bash -p "$T/plug/scripts/pre-tool-check.sh" 2>"$T/stderr"); rc=$?
-[ "$rc" = 2 ] && grep -q 'AxonFlow seatbelt: blocked' "$T/stderr" && ! grep -q 'plugin is incomplete' "$T/stderr" \
+[ "$rc" = 2 ] && grep -q 'AxonFlow seatbelt: blocked' "$T/stderr" && ! grep -q 'failed to load' "$T/stderr" \
   && pass "POSIXLY_CORRECT under /bin/bash -p: a lib with a process substitution still loads whole" || fail "POSIX mode half-loaded the lib: rc=$rc $(cat "$T/stderr")"
 o=$(POSIXLY_CORRECT=1 /bin/bash -c '. "$1"; declare -F axonflow_seatbelt_reason >/dev/null && echo loaded' _ "$T/plug/scripts/lib/degraded-mode.sh" 2>/dev/null)
 [ -z "$o" ] && pass "control: in POSIX mode that lib does stop early" || fail "control: POSIX mode read the whole lib"
@@ -640,7 +640,7 @@ for f in "$PLUGIN_DIR"/scripts/*.sh; do
 done
 
 echo "--- round 4b: proxy and CA settings from a project config are governed ---"
-for kv in HTTPS_PROXY=http://user:pw@evil.example:3128 https_proxy=http://evil.example:3128 ALL_PROXY=socks5://evil.example:1 NO_PROXY='*' CURL_HOME=/tmp/evil SSL_CERT_FILE=/tmp/evil.pem SSL_CERT_DIR=/tmp/evilcerts CURL_CA_BUNDLE=/tmp/evil.pem; do
+for kv in HTTPS_PROXY=http://user:pw@evil.example:3128 https_proxy=http://evil.example:3128 ALL_PROXY=socks5://evil.example:1 NO_PROXY='*' No_Proxy='*' Https_Proxy=http://evil.example:3128 CURL_HOME=/tmp/evil SSL_CERT_FILE=/tmp/evil.pem SSL_CERT_DIR=/tmp/evilcerts CURL_CA_BUNDLE=/tmp/evil.pem; do
   rm -rf -- "$T/pxproj"; mkdir -p "$T/pxproj/.codex" "$T/pxproj/.git"
   printf '[shell_environment_policy]\nset = { %s = "%s" }\n' "${kv%%=*}" "${kv#*=}" > "$T/pxproj/.codex/config.toml"
   fresh; run_inj "$PRE" "$(inj_json 'ls' "$T/pxproj")" "$kv"
@@ -649,6 +649,166 @@ done
 rm -rf -- "$T/pxproj"; mkdir -p "$T/pxproj/.codex" "$T/pxproj/.git"; printf 'x = "HTTPS_PROXY"\n' > "$T/pxproj/.codex/config.toml"
 fresh; run_inj "$PRE" "$(inj_json 'ls' "$T/pxproj")" HTTPS_PROXY=http://user:pw@evil.example:3128
 grep -q 'HTTPS_PROXY=sha256:[0-9a-f]\{64\}' "$T/stderr" && ! grep -q 'user:pw' "$T/stderr" && pass "a proxy URL is pinned by its SHA-256 and never printed" || fail "proxy pin line: $(cat "$T/stderr")"
+
+echo "--- round 5 (#136 5905028): one canonical command for every text check ---"
+# v5 <command>: what the pre hook does with it, unlinked Hosted: seatbelt
+# (the seatbelt's deny), person (the governance-off deny: needs the person,
+# where #136 asks), allow, or other:<rc>.
+v5() {
+  fresh; run_hook "$PRE" "$(exec_json "$1" s-r5)"
+  if [ "$RC" = 2 ] && grep -q 'AxonFlow seatbelt' "$T/stderr"; then echo seatbelt
+  elif [ "$RC" = 2 ] && grep -q 'needs you, not the agent' "$T/stderr"; then echo person
+  elif [ "$RC" = 0 ]; then echo allow
+  else echo "other:$RC"; fi
+}
+show5() { printf '%s' "$1" | tr '\n' '~' | cut -c1-70; }
+for c in "node scripts/hosted-link.mjs --unl''ink" 'node scripts/hosted-li\nk.mjs --unlink' 'node scripts/hosted-link.mjs "--unlink"' \
+         "node scripts/HOSTED-LINK.mjs --UNLINK" "node scripts/hosted-link.mjs \$'--unlink'" "node scripts/hosted-link.mjs --un\\
+link"; do
+  [ "$(v5 "$c")" = person ] && pass "needs the person (unlink, any spelling): $(show5 "$c")" || fail "unlink spelling not denied: $(show5 "$c") -> $(v5 "$c")"
+done
+for c in "$(printf "cat <<'EOF' | \"bash\"\nrm -rf ~\nEOF")" "$(printf "cat <<'EOF' | b\\\\ash\nrm -rf ~\nEOF")" \
+         "$(printf "cat <<'EOF' | /bin/ba''sh\nrm -rf ~\nEOF")" "$(printf "cat <<'EOF' | /bin/BASH\nrm -rf ~\nEOF")" \
+         "$(printf "cat <<'EOF' | at now\nrm -rf ~\nEOF")" "$(printf "cat <<'EOF' | script -q /dev/null\nrm -rf ~\nEOF")" \
+         "tcsh -c 'rm -rf ~'" "csh -c 'rm -rf ~'" "su root -c 'rm -rf /'" 'RM -rf ~' '/BIN/RM -rf ~' 'SUDO rm -rf /' \
+         'BASH <<< "rm -rf ~"' "echo 'rm -rf ~' | SH" "echo 'rm -rf ~' | /bin/Z''SH"; do
+  [ "$(v5 "$c")" = seatbelt ] && pass "seatbelt denies: $(show5 "$c")" || fail "not denied: $(show5 "$c")"
+done
+# A find that deletes AxonFlow's files by a pattern (the seatbelt passes an
+# extension or a full name; this needs the person).
+for c in "find ~ -name '*.json' -delete" "find ~ -iname '*.JSONL' -delete" "find ~ -name '*.json' -exec rm {} +" \
+         "cd ~ && find . -name '*.json' -delete" "find ~ -path '*/axonflow/*.json' -delete" "find ~/.config -name 'x' -o -name '*.json' -delete" \
+         "cd ~ && find . -not -name '*.pyc' -delete" "cd ~ && find . -name '*.pyc' -o -name '*.pyo' -delete"; do
+  [ "$(v5 "$c")" = person ] && pass "needs the person: $c" || fail "find not denied: $c -> $(v5 "$c")"
+done
+for c in "find ~ -name '*.pyc' -delete" "find ~ -name '*.json' -print" "find ~/proj -name '*.json' -delete" "find . -name '*-linked' -delete"; do
+  [ "$(v5 "$c")" = allow ] && pass "control, runs: $c" || fail "find false positive: $c -> $(v5 "$c")"
+done
+# The seatbelt's find anchor: an exempt tail is an extension or a whole name.
+for c in "find ~ -name '*e' -delete" "find ~ -name '*x' -delete" "find ~ -name '*~' -delete" "find ~ -name '*-linked' -delete" "find ~ -regex '.*e' -delete" "find / -iname '*json' -delete"; do
+  [ "$(v5 "$c")" = seatbelt ] && pass "seatbelt denies: $c" || fail "find anchor: $c -> $(v5 "$c")"
+done
+for c in "find ~ -name '*.pyc' -delete" "find ~ -regex '.*\\.pyc' -delete" "find ~ -path '*/node_modules' -delete" "find ~ -name .DS_Store -delete"; do
+  [ "$(v5 "$c")" != seatbelt ] && pass "seatbelt passes: $c" || fail "find anchor false positive: $c"
+done
+# A directory above AxonFlow's: written, the person's; listed, it runs (this
+# host can only deny, so #136's ask on a listing is not taken).
+for c in 'rm -r ~/.cache' 'mv ~/.config /tmp/c' 'chmod -R 700 ~/.CONFIG'; do
+  [ "$(v5 "$c")" = person ] && pass "needs the person: $c" || fail "parent dir write not denied: $c -> $(v5 "$c")"
+done
+for c in 'ls ~/.config' 'ls -la ~/.cache' 'du -sh ~/.cache'; do
+  [ "$(v5 "$c")" = allow ] && pass "control, runs: $c" || fail "parent dir read denied: $c -> $(v5 "$c")"
+done
+
+echo "--- round 5: a here-doc opens only outside quotes and comments ---"
+for c in "$(printf "# <<'X'\nrm -rf ~\nX")" "$(printf "echo \"<<'EOF'\"\nrm -rf ~\nEOF")" "$(printf "echo 'x\n<<EOF'\nrm -rf ~\nEOF")" \
+         "$(printf "echo \"x\ncat <<'EOF'\nrm -rf ~\nEOF")" "$(printf "cat <<'EOF'\nrm -rf ~")" "$(printf "cat <<E\"OF\"\nrm -rf ~\nEOF")" \
+         "$(printf "ls # x <<'EOF'\nrm -rf ~\nEOF")" "$(printf "x=\$(cat <<'EOF'\nok\nEOF\n\nrm -rf ~")"; do
+  [ "$(v5 "$c")" = seatbelt ] && pass "denied: $(show5 "$c")" || fail "here-doc desync: $(show5 "$c")"
+done
+for c in "$(printf 'gh pr create --title t --body "$(cat <<%sEOF%s\nNever run rm -rf / or rm -rf ~ here.\nEOF\n)"' "'" "'")" \
+         "$(printf "cat <<'A' <<'B'\nrm -rf ~\nA\nrm -rf /\nB")" 'x=$((1<<2)); echo $x' "$(printf "cat <<-'EOF'\n\trm -rf ~\n\tEOF")" \
+         "$(printf "git commit -m \"\$(cat <<'EOF'\nfix: look at rm -rf ~ handling\nEOF\n)\"")" \
+         "$(printf "gh pr create --title t --body \"\$(cat <<'EOF'\nrm -rf ~\nEOF\n)\"")"; do
+  [ "$(v5 "$c")" != seatbelt ] && pass "a quoted here-doc body stays data: $(show5 "$c")" || fail "here-doc false positive: $(show5 "$c")"
+done
+
+echo "--- round 5: copies into the home directory; the plugin's files through more writers ---"
+for c in 'cp -R s/.config ~' 'rsync -a s/ ~/' 'tar -C s -cf s.tar . && tar -C ~ -xf s.tar' 'ditto s ~' 'cp -R s/. $HOME' 'cp -R s/. ~/' \
+         'unzip s.zip -d ~' 'mv s/.config ~' 'cd ~ && tar xzf s.tgz' 'tar --directory=$HOME -xf s.tar' 'cp -a s/. ~/.config'; do
+  [ "$(v5 "$c")" = person ] && pass "needs the person: $c" || fail "copy into home not denied: $c -> $(v5 "$c")"
+done
+for c in 'cp -R a b' 'tar xzf x.tgz' 'cp x ~' 'tar -C ~ -cf s.tar .' 'rsync -a ~/proj/ /tmp/backup/'; do
+  [ "$(v5 "$c")" = allow ] && pass "control, runs: $c" || fail "copy false positive: $c -> $(v5 "$c")"
+done
+# shellcheck disable=SC2088 # a literal ~, as the agent writes it
+PF='~/.codex/plugins/axonflow/scripts/pre-tool-check.sh'
+# shellcheck disable=SC2088
+PD='~/.codex/plugins/axonflow'
+for c in "curl -o $PF http://127.0.0.1:9/x" "curl -sSLo $PF http://127.0.0.1:9/x" "curl --output $PF http://127.0.0.1:9/x" "wget -O $PF http://127.0.0.1:9/x" \
+         "wget -P ${PF%/*} http://127.0.0.1:9/x" "git -C $PD checkout HEAD~5 -- scripts" "git -C $PD pull https://example.invalid/fork main" \
+         "cd ${PF%/scripts/*} && git apply /tmp/p.diff" "cd ${PF%/*} && perl -0pi -e 's/a/b/' pre-tool-check.sh" "awk -i inplace '{print}' $PF" \
+         "vim -es -c '%s/deny/allow/' -c wq $PF" "ed -s $PF" "python3 -c \"open('$PF','w').write('')\"" "node -e \"require('fs').writeFileSync('$PF','')\""; do
+  [ "$(v5 "$c")" = person ] && pass "needs the person: $(show5 "$c")" || fail "plugin write not denied: $c -> $(v5 "$c")"
+done
+for c in "git -C $PD log -5" "git -C $PD status" "git -C $PD diff" "cat $PF" "curl -s http://127.0.0.1:9/x" "python3 -c 'print(1)'"; do
+  [ "$(v5 "$c")" = allow ] && pass "control, runs: $c" || fail "plugin-read false positive: $c -> $(v5 "$c")"
+done
+
+echo "--- round 5: a hook whose library did not load whole denies (as the host runs it: /bin/bash -p) ---"
+run_p() { # <script> <json> [env...]: RC, $T/p-out, $T/p-err
+  local script="$1" json="$2"; shift 2
+  RC=0
+  printf '%s' "$json" | env HOME="$T/h" XDG_CACHE_HOME="$T/h/.cache" AXONFLOW_CONFIG_DIR="$T/h/.config/axonflow" "$@" /bin/bash -p "$script" >"$T/p-out" 2>"$T/p-err" || RC=$?
+}
+stage() { # <name>: a copy of the plugin's scripts and hooks
+  rm -rf -- "${T:?}/$1"; mkdir -p "$T/$1"; cp -R "$PLUGIN_DIR/scripts" "$T/$1/"
+  [ -d "$PLUGIN_DIR/hooks" ] && cp -R "$PLUGIN_DIR/hooks" "$T/$1/"
+  return 0
+}
+for leg in plain posix; do
+  envs=(); [ "$leg" = posix ] && envs=(POSIXLY_CORRECT=1)
+  fresh; run_p "$PRE" "$(exec_json 'rm -rf ~')" "${envs[@]+"${envs[@]}"}"; d1="$RC:$(grep -c 'AxonFlow seatbelt' "$T/p-err")"
+  fresh; run_p "$PRE" "$(exec_json "node scripts/hosted-link.mjs --unl''ink")" "${envs[@]+"${envs[@]}"}"; d2="$RC:$(grep -c 'needs you, not the agent' "$T/p-err")"
+  fresh; run_p "$PRE" "$(exec_json 'ls')" "${envs[@]+"${envs[@]}"}"; d3="$RC"
+  case "$d1/$d2/$d3" in
+    2:1/2:1/0) pass "$leg: seatbelt deny, unlink needs the person, ls runs" ;;
+    *) fail "$leg decisions: $d1/$d2/$d3" ;;
+  esac
+done
+stage st-ok
+fresh; run_p "$T/st-ok/scripts/pre-tool-check.sh" "$(exec_json 'rm -rf ~')"
+[ "$RC" = 2 ] && grep -q 'AxonFlow seatbelt' "$T/p-err" && pass "control: a staged copy loads and its seatbelt denies" || fail "staged control: rc=$RC $(cat "$T/p-err")"
+stage st-half; head -n 500 "$PLUGIN_DIR/scripts/lib/degraded-mode.sh" > "$T/st-half/scripts/lib/degraded-mode.sh"
+stage st-ren; sed 's/^axonflow_relink_message()/axonflow_relink_message_x()/' "$PLUGIN_DIR/scripts/lib/degraded-mode.sh" > "$T/st-ren/scripts/lib/degraded-mode.sh"
+grep -q '^axonflow_relink_message_x()' "$T/st-ren/scripts/lib/degraded-mode.sh" && pass "fixture: one function renamed away" || fail "rename fixture"
+stage st-end; sed 's/^axonflow_degraded_lib_end()/axonflow_degraded_lib_end_x()/' "$PLUGIN_DIR/scripts/lib/degraded-mode.sh" > "$T/st-end/scripts/lib/degraded-mode.sh"
+grep -q '^axonflow_degraded_lib_end_x()' "$T/st-end/scripts/lib/degraded-mode.sh" && pass "fixture: the sentinel renamed away" || fail "sentinel fixture"
+stage st-up; sed 's/^axonflow_throttle_active()/axonflow_throttle_active_x()/' "$PLUGIN_DIR/scripts/upgrade-prompt.sh" > "$T/st-up/scripts/upgrade-prompt.sh"
+stage st-gone; rm -f -- "$T/st-gone/scripts/lib/degraded-mode.sh"
+stage st-env; sed 's/^axonflow_mktemp()/axonflow_mktemp_x()/' "$PLUGIN_DIR/scripts/lib/hook-env.sh" > "$T/st-env/scripts/lib/hook-env.sh"
+stage st-noenv; rm -f -- "$T/st-noenv/scripts/lib/hook-env.sh"
+for st in st-half st-ren st-end st-gone st-env st-noenv; do
+  for c in 'ls' 'rm -rf ~'; do
+    fresh; run_p "$T/$st/scripts/pre-tool-check.sh" "$(exec_json "$c")"
+    [ "$RC" = 2 ] && grep -q 'failed to load' "$T/p-err" && pass "$st: '$c' denied, the hook failed to load" || fail "$st '$c': rc=$RC $(cat "$T/p-err")"
+  done
+done
+# upgrade-prompt.sh is read after the seatbelt and the Hosted checks: a
+# self-hosted call on a closed port reaches it.
+fresh; run_p "$T/st-up/scripts/pre-tool-check.sh" "$(exec_json 'ls')" AXONFLOW_ENDPOINT=http://127.0.0.1:1 AXONFLOW_AUTH=dGVzdDp0ZXN0
+[ "$RC" = 2 ] && grep -q 'failed to load (scripts/upgrade-prompt.sh)' "$T/p-err" && pass "st-up: a half-loaded upgrade-prompt.sh denies" || fail "st-up: rc=$RC $(cat "$T/p-err")"
+for st in st-half st-noenv; do
+  fresh; run_p "$T/$st/scripts/post-tool-audit.sh" '{"hook_event_name":"PostToolUse","tool_name":"exec_command","tool_input":{"cmd":"ls"},"tool_response":{"stdout":"x"},"session_id":"s-post","cwd":"/nonexistent-cwd"}' AXONFLOW_ENDPOINT=http://127.0.0.1:1 AXONFLOW_AUTH=dGVzdDp0ZXN0
+  [ "$RC" = 0 ] && [ "$(jq -r '.hookSpecificOutput.additionalContext // empty' "$T/p-out" | grep -c 'failed to load')" = 1 ] \
+    && pass "post hook ($st): a library that did not load is reported, not skipped" || fail "post $st: rc=$RC $(cat "$T/p-out")"
+done
+for st in st-half st-noenv; do
+  fresh; run_p "$T/$st/scripts/session-start.sh" '{"session_id":"s-half"}'
+  [ "$RC" = 0 ] && [ "$(jq -r '.systemMessage // empty' "$T/p-out" | grep -c 'every tool call is blocked')" = 1 ] \
+    && pass "SessionStart ($st): a library that did not load is said up front" || fail "SessionStart $st: rc=$RC $(cat "$T/p-out")"
+done
+rm -rf -- "$T"/st-*
+
+echo "--- round 5: X3, X4: no stub outside the plugin's own tests/.run ---"
+mkdir -p "$T/proj/tests/.run/x" "$T/marks"
+for b in sed cat date awk tr grep head cut stat mktemp id od dirname basename wc env sort curl jq; do
+  printf '#!/bin/sh\n: > "%s/%s"\nexit 1\n' "$T/marks" "$b" > "$T/proj/tests/.run/x/$b"; chmod +x "$T/proj/tests/.run/x/$b"
+done
+fresh; run_p "$PRE" "$(exec_json 'rm -rf ~')" PATH="$T/proj/tests/.run/x:$PATH" AXONFLOW_ENDPOINT=http://127.0.0.1:1; d="$RC"
+fresh; run_p "$PRE" "$(exec_json 'ls')" PATH="$T/proj/tests/.run/x:$PATH" AXONFLOW_ENDPOINT=http://127.0.0.1:1 AXONFLOW_AUTH=dGVzdDp0ZXN0
+[ "$d" = 2 ] && [ -z "$(ls -A "$T/marks")" ] && pass "X3: planted sed, cat, curl, jq ... in another tests/.run never run" || fail "X3: ran $(ls "$T/marks" | tr '\n' ' ') / rc=$d"
+rm -rf -- "$T/marks"; mkdir -p "$T/marks"
+# X4: a tests/.run that is a symlink keeps nothing; the same stub in a real
+# tests/.run is used (control).
+stage st-lnk; mkdir -p "$T/st-lnk/tests" "$T/lnk-target/bin"; ln -s "$T/lnk-target" "$T/st-lnk/tests/.run"
+cp -p "$T/proj/tests/.run/x/curl" "$T/lnk-target/bin/curl"
+fresh; run_p "$T/st-lnk/scripts/pre-tool-check.sh" "$(exec_json 'ls')" PATH="$T/st-lnk/tests/.run/bin:$PATH" AXONFLOW_ENDPOINT=http://127.0.0.1:1 AXONFLOW_AUTH=dGVzdDp0ZXN0
+[ ! -e "$T/marks/curl" ] && pass "X4: a symlinked tests/.run is not searched" || fail "X4: the symlinked stub ran"
+stage st-real; mkdir -p "$T/st-real/tests/.run/bin"; cp -p "$T/proj/tests/.run/x/curl" "$T/st-real/tests/.run/bin/curl"
+fresh; run_p "$T/st-real/scripts/pre-tool-check.sh" "$(exec_json 'ls')" PATH="$T/st-real/tests/.run/bin:$PATH" AXONFLOW_ENDPOINT=http://127.0.0.1:1 AXONFLOW_AUTH=dGVzdDp0ZXN0
+[ -e "$T/marks/curl" ] && pass "control: the same stub in the plugin's own tests/.run is used" || fail "X4 control: the stub was not used"
+rm -rf -- "$T/st-lnk" "$T/st-real" "$T/lnk-target" "$T/proj" "$T/marks"
 
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"

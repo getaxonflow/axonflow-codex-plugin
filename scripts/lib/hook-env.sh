@@ -16,7 +16,11 @@
 # there is asked). They go first. A kept directory holding a file named
 # .path-only replaces the system directories altogether (a test of the hook
 # without jq).
-unset BASH_ENV ENV CDPATH GLOBIGNORE
+unset BASH_ENV ENV CDPATH GLOBIGNORE POSIXLY_CORRECT
+# POSIXLY_CORRECT (which a repository can set) starts bash in POSIX mode, where
+# bash 3.2 refuses `< <(...)`: the libraries would half-load. Off, always;
+# each hook also checks that every function it needs is defined.
+set +o posix
 AXONFLOW_TRUSTED_TOOL_DIRS="/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin"
 _AXF_PLUGIN_ROOT=$(cd "${BASH_SOURCE[0]%/*}/../.." 2>/dev/null && pwd -P) || _AXF_PLUGIN_ROOT=""
 _axf_build_path() {
@@ -81,3 +85,19 @@ axonflow_clamp_timeout() {
   [ "$v" -gt 6 ] && v=6
   printf '%s' "$v"
 }
+
+# axonflow_require <function...>: 0 when every named function is defined (and
+# at least one is named). A library that stopped loading part way (a syntax
+# error, a mode a repository forced) leaves some undefined; the hook then
+# denies instead of running with a check missing.
+axonflow_require() {
+  [ "$#" -gt 0 ] || return 1
+  declare -F "$@" >/dev/null 2>&1
+}
+# What every hook needs from scripts/lib/degraded-mode.sh; its last
+# definition, axonflow_degraded_lib_end, proves the whole file was read.
+# shellcheck disable=SC2034 # read by the hooks
+AXONFLOW_DEGRADED_FUNCTIONS="axonflow_auth_stamp_gates axonflow_catastrophic_reason axonflow_catastrophic_reason_nojq axonflow_degraded_log axonflow_degraded_mark_shown axonflow_degraded_notice_due axonflow_governance_off axonflow_governance_off_deny axonflow_governance_off_reason axonflow_host_management_command axonflow_hosted_was_linked axonflow_injected_env axonflow_injected_env_message axonflow_limit_message axonflow_limit_reminder axonflow_limit_stamp_gates axonflow_mark_linked_install axonflow_mark_linked_session axonflow_payment_message axonflow_payment_reminder axonflow_plausible_deadline axonflow_prune_linked_sessions axonflow_recovery_hint axonflow_relink_message axonflow_seatbelt_off axonflow_seatbelt_reason axonflow_shell_command axonflow_system_message axonflow_unlinked_message axonflow_unlinked_reminder axonflow_degraded_lib_end"
+# What the hooks need from scripts/upgrade-prompt.sh.
+# shellcheck disable=SC2034 # read by the hooks
+AXONFLOW_UPGRADE_FUNCTIONS="axonflow_throttle_active axonflow_throttle_reason axonflow_handle_envelope_response axonflow_handle_envelope_text axonflow_handle_auth_failure"

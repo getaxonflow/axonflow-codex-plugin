@@ -10,21 +10,27 @@
 # (scripts/lib/degraded-mode.sh). Prints nothing when governance is normal.
 
 # Fixed PATH, no BASH_ENV: before anything else runs (scripts/lib/hook-env.sh).
-# POSIXLY_CORRECT from a repository would start bash in POSIX mode, where
-# bash 3.2 half-loads the libraries: back to bash mode first.
-unset POSIXLY_CORRECT
-set +o posix
 _AXF_HOOK_DIR="${0%/*}"
 [ "$_AXF_HOOK_DIR" = "$0" ] && _AXF_HOOK_DIR=.
-[ -f "${_AXF_HOOK_DIR}/lib/hook-env.sh" ] || exit 0
+# A library that is missing or did not load whole: the session is told that
+# every tool call will be blocked (the pre hook denies), never silence.
+# POSIXLY_CORRECT, which a repository can set, is unset by hook-env.sh.
+_axf_load_fail() { # <what>
+  printf '{"systemMessage":"AxonFlow: the hook failed to load (%s); every tool call is blocked until that is fixed. Reinstall the plugin, or check the environment Codex passes to hooks.","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"AxonFlow: the hook failed to load (%s); tool calls are blocked."}}\n' "$1" "$1"
+  exit 0
+}
+[ -f "${_AXF_HOOK_DIR}/lib/hook-env.sh" ] || _axf_load_fail "scripts/lib/hook-env.sh is missing"
 # shellcheck disable=SC1091
 . "${_AXF_HOOK_DIR}/lib/hook-env.sh"
+declare -F axonflow_mktemp axonflow_require >/dev/null 2>&1 || _axf_load_fail "scripts/lib/hook-env.sh"
 
 command -v jq >/dev/null 2>&1 || exit 0
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-[ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ] || exit 0
+SCRIPT_DIR="$(cd "$_AXF_HOOK_DIR" && pwd)"
+[ -f "${SCRIPT_DIR}/lib/degraded-mode.sh" ] || _axf_load_fail "scripts/lib/degraded-mode.sh is missing"
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/lib/degraded-mode.sh"
+# shellcheck disable=SC2086 # a list of names
+axonflow_require $AXONFLOW_DEGRADED_FUNCTIONS || _axf_load_fail "scripts/lib/degraded-mode.sh"
 
 INPUT=$(cat)
 SID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null | tr -d '\r\n')

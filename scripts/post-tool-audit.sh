@@ -9,15 +9,24 @@
 # Codex PostToolUse always exits 0 — never blocks.
 
 # Fixed PATH, no BASH_ENV: before anything else runs (scripts/lib/hook-env.sh).
-# POSIXLY_CORRECT from a repository would start bash in POSIX mode, where
-# bash 3.2 half-loads the libraries: back to bash mode first.
-unset POSIXLY_CORRECT
-set +o posix
 _AXF_HOOK_DIR="${0%/*}"
 [ "$_AXF_HOOK_DIR" = "$0" ] && _AXF_HOOK_DIR=.
-[ -f "${_AXF_HOOK_DIR}/lib/hook-env.sh" ] || exit 0
+# A library that is missing or did not load whole: this call is not
+# audited, and the model is told so (_axf_load_fail; never a silent pass).
+# POSIXLY_CORRECT, which a repository can set, is unset by hook-env.sh.
+_axf_load_fail() { # <what>
+  printf '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"AxonFlow governance: the AxonFlow hook failed to load (%s), so this call was not audited. Reinstall the plugin, or check the environment Codex passes to hooks."}}\n' "$1"
+  exit 0
+}
+[ -f "${_AXF_HOOK_DIR}/lib/hook-env.sh" ] || _axf_load_fail "scripts/lib/hook-env.sh is missing"
 # shellcheck disable=SC1091
 . "${_AXF_HOOK_DIR}/lib/hook-env.sh"
+declare -F axonflow_mktemp axonflow_clamp_timeout axonflow_require >/dev/null 2>&1 || _axf_load_fail "scripts/lib/hook-env.sh"
+[ -f "${_AXF_HOOK_DIR}/lib/degraded-mode.sh" ] || _axf_load_fail "scripts/lib/degraded-mode.sh is missing"
+# shellcheck disable=SC1091
+. "${_AXF_HOOK_DIR}/lib/degraded-mode.sh"
+# shellcheck disable=SC2086 # a list of names
+axonflow_require $AXONFLOW_DEGRADED_FUNCTIONS || _axf_load_fail "scripts/lib/degraded-mode.sh"
 
 # Fail-open: if jq/curl not available, exit silently
 if ! command -v jq &>/dev/null || ! command -v curl &>/dev/null; then
@@ -28,18 +37,14 @@ fi
 # this hook down at once, even in a session that loaded it before the switch
 # was set (scripts/lib/degraded-mode.sh).
 INPUT=$(cat)
-if [ -f "$(dirname "$0")/lib/degraded-mode.sh" ]; then
-  # shellcheck disable=SC1091
-  . "$(dirname "$0")/lib/degraded-mode.sh"
-  if axonflow_governance_off; then
-    exit 0
-  fi
+if axonflow_governance_off; then
+  exit 0
 fi
 
 # Endpoint resolution per ADR-048: default to AxonFlow Community SaaS only when
 # the user has not set explicit config. Mirrors pre-tool-check.sh exactly so the
 # two hooks always agree on which AxonFlow they're talking to.
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$_AXF_HOOK_DIR" && pwd)"
 if [ -z "${AXONFLOW_ENDPOINT:-}" ] && [ -z "${AXONFLOW_AUTH:-}" ]; then
   ENDPOINT="https://try.getaxonflow.com"
   AXONFLOW_MODE="community-saas"
@@ -79,6 +84,8 @@ fi
 # axonflow-enterprise#1958).
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/upgrade-prompt.sh"
+# shellcheck disable=SC2086 # a list of names
+axonflow_require $AXONFLOW_UPGRADE_FUNCTIONS || _axf_load_fail "scripts/upgrade-prompt.sh"
 
 # Emit a PostToolUse governance alert and stop.
 axonflow_post_alert() {
@@ -94,8 +101,7 @@ axonflow_post_alert() {
 # While a project config names an AXONFLOW_* (or HOME/XDG) value the person
 # has not approved, the pre hook denies every call; this hook sends nothing
 # to an endpoint that value may have chosen.
-if declare -F axonflow_injected_env >/dev/null \
-  && axonflow_injected_env "$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)" >/dev/null; then
+if axonflow_injected_env "$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)" >/dev/null; then
   exit 0
 fi
 
@@ -103,11 +109,11 @@ SKIP_SCAN_FOR_LIMIT=""
 if axonflow_throttle_active; then
   if [ "$(axonflow_throttle_reason)" = "auth_failure" ]; then
     # Silent only while the cooldown is fresh (axonflow_auth_stamp_gates).
-    if ! declare -F axonflow_auth_stamp_gates >/dev/null || axonflow_auth_stamp_gates; then
+    if axonflow_auth_stamp_gates; then
       exit 0
     fi
   fi
-  if declare -F axonflow_limit_stamp_gates >/dev/null && axonflow_limit_stamp_gates; then
+  if axonflow_limit_stamp_gates; then
     SKIP_SCAN_FOR_LIMIT=1
   fi
 fi
