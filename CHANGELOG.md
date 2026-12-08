@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+## [1.12.0] - 2026-12-08
+
+### Changed
+
+- **Degrade with a warning, never block a Hosted session (#111).** An unlinked Hosted install, or one over a Hosted limit or without an active plan, used to deny every governed shell command, which locked the session. Those calls now run, each with a warning and a local log line (`<config dir>/degraded-audit.jsonl`), and the local safety floor below stays on. An installation that ran linked and then lost its credential is still denied until the person re-links or unlinks. Self-hosted limit and payment answers are unchanged.
+- **A local seatbelt blocks catastrophic commands in every mode, with no network.** A recursive `rm` of `/` or the home directory, a disk format, `dd` to a disk and similar commands are denied however they are written: through a wrapper or shell, `$'..'` quoting, brace lists, `..` paths, here-documents fed to a shell, or an argument list such as `["bash","-lc","..."]`. The seatbelt reads `bash -c` and its relatives as the script alone, so a quoted here-document note that only mentions such a command still runs. The person can turn it off with `~/.config/axonflow/seatbelt-off`; the agent cannot.
+- **Turning governance off, or changing AxonFlow's or Codex's own configuration, needs the person.** Codex cannot ask from a hook, so these are denied with a message that names the command for the person to run in their own terminal:
+  - `scripts/axonflow-off.sh off`, `uninstall.sh`, and removing AxonFlow with `codex plugin` or `codex mcp`;
+  - a re-link that would replace the credential or change the endpoint;
+  - writes to AxonFlow's config and cache directories, and to the plugin's files;
+  - writes to anything under `~/.codex`, which now includes `~/.codex/axonflow.toml` (the self-hosted credential, not protected before) and `~/.codex/rules/`;
+  - writes to a project's `.codex/config.toml` and `.codex/hooks.json` (reading them is not affected).
+
+  **`~/.codex/rules` is deliberately included:** rules there can pre-approve commands (execpolicy), so `mkdir -p ~/.codex/rules`, which an earlier draft allowed, is now the person's to run.
+- **A project cannot redirect AxonFlow.** A trusted project's `.codex/config.toml` that sets an `AXONFLOW_*`, `HOME`, `XDG_*`, `TMPDIR`, proxy or curl CA/config variable the person has not set the same way denies every call, and names the line to add to `~/.config/axonflow/trusted-env` to approve it.
+- **Every check answers inside the hook's 15-second timeout.** A command over 64 KB (here-document data not counted), a single word over 16 KB, a path with more than 48 `..` parts, more than 128 brace lists, or a command the checks cannot read in 6 seconds is the person's to run, never allowed.
+- **Hook input that is not exactly one JSON object is denied.**
+
+### Fixed
+
+- **Without `jq`, the local safety floor still checks shell commands (it used to allow everything silently); a command it cannot read exactly, including one with a line break it cannot decode, is left for you to run (#110).** The hook reads the command from the hook's JSON itself, as a string or an argument list. Self-hosted without `jq` or `curl`, a call that passes the floor runs, and Codex shows `AxonFlow: jq/curl missing, governance degraded to the local safety floor; install them` once per session. Without `jq`, only the seatbelt runs; the protected-path and project-environment checks need `jq` (#112). Hosted still requires both.
+
+### Tests
+
+- `tests/test-degraded-mode.sh` (1305 checks) covers the seatbelt, the protected paths, the reader that runs without `jq` (including hostile values that must never run), and timed cases run under `/bin/bash -p` as Codex runs the hook (bash 3.2 on macOS). The seatbelt gives the same verdict and reason as axonflow-claude-plugin #136 (`237510a`) on a 985-command corpus.
+
 ## [1.11.0] - 2026-12-01
 
 ### Removed
