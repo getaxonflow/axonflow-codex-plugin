@@ -1104,7 +1104,7 @@ axonflow_catastrophic_reason() {
 # holds anything but printable ASCII (a line break, a NUL, a non-ASCII
 # letter) gives no directory; a workdir that cannot be used never falls back
 # to cwd. _axonflow_nojq_command_v reads the same, without jq.
-AXONFLOW_JQ_CALL_DIR='def ok: type == "string" and test("^[ -~]+$");
+AXONFLOW_JQ_CALL_DIR='def ok: type == "string" and . != "" and (explode | all(. >= 32 and . <= 126));
   (if (.cwd | ok) then .cwd else "" end) as $c
   | if (.tool_input | type) == "object" and (.tool_input | has("workdir")) then
       .tool_input.workdir as $w
@@ -1182,7 +1182,9 @@ _axonflow_nojq_command_v() {
         if (p ~ /[\t\r\n]/) exit 2
         if (r < SB[k]) p = substr(p, 1, length(p) - 1) "\""
         out = out p
-        if (length(out) > 4096 * 6) return DX
+        # The cap is on the decoded name: keep up to 6 x 4096 + 6 raw bytes
+        # (one escape is at most 6), decode, then drop past 4096.
+        if (length(out) > 24582) return DX
       }
       gsub(/\\\\/, "\001", out)
       n = split(out, parts, /\\u/)

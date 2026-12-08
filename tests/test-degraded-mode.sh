@@ -1586,6 +1586,16 @@ wantj "" 'cwd with \n' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf 
 wantj "" 'cwd with é' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf .","workdir":"proj"},"cwd":"/Users/axf-tést"}'
 wantj "" 'cwd with \t' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ."},"cwd":"/Users/axf-test-user\t"}'
 wantj "" 'cwd with \\u002f (a backslash, then u002f)' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ."},"cwd":"\\u002fUsers"}'
+# R3 round 1 on claude-plugin #171: the 4096-byte cap is on the decoded name
+# in both readers, and \b and \f are control bytes in both.
+SL2100=$(printf '\\/%.0s' $(seq 2100)); SL4097=$(printf '\\/%.0s' $(seq 4097))
+wantj "a recursive rm of . (in ~)" 'cwd of 2100 \/ then Users\/axf-test-user (4220 bytes raw, 2119 decoded)' "{\"tool_name\":\"exec_command\",\"tool_input\":{\"cmd\":\"rm -rf .\"},\"cwd\":\"${SL2100}Users\\/axf-test-user\"}"
+wantj "a recursive rm of . (in ~)" 'workdir of 2100 \/ then Users\/axf-test-user' "{\"tool_name\":\"exec_command\",\"tool_input\":{\"cmd\":\"rm -rf .\",\"workdir\":\"${SL2100}Users\\/axf-test-user\"},\"cwd\":\"/tmp\"}"
+wantj "" 'cwd of 4097 \/ (4097 bytes decoded)' "{\"tool_name\":\"exec_command\",\"tool_input\":{\"cmd\":\"rm -rf .\"},\"cwd\":\"$SL4097\"}"
+wantj "" 'cwd ending in \b' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf .."},"cwd":"/Users/axf-test-user\b"}'
+wantj "" 'cwd ending in /\f' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf .."},"cwd":"/Users/axf-test-user/\f"}'
+wantj "" 'workdir ending in \b' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ..","workdir":"/Users/axf-test-user\b"},"cwd":"/tmp"}'
+wantj "" 'cwd ending in \u0008' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf .."},"cwd":"/Users/axf-test-user\u0008"}'
 # Without jq, what cannot be read for sure is unreadable (rc 2: denied as
 # the person's to run), never a guess at the directory.
 for j in '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},"cwd":"/a","cwd":"/b"}' \
