@@ -890,6 +890,59 @@ test_plan_per_minute_and_feature_limits() {
 }
 
 # ---------------------------------------------------------------------------
+# Test 21: a reset time that is too long, malformed or out of range is never
+# printed (the length is checked before the pattern): a 1 MB value,
+# "2027-01-01T:Z" and "9999-99-99T99:99:99Z" each fall back to the no-reset
+# wording, on the plan-named line and on the older line alike.
+# ---------------------------------------------------------------------------
+test_reset_time_bounds() {
+  local cache body out big v label
+  big="2027-01-01T$(head -c 1048576 /dev/zero | tr '\0' ':')Z"
+  for label in one_mb no_fields out_of_range; do
+    case "$label" in
+      one_mb) v="$big" ;;
+      no_fields) v="2027-01-01T:Z" ;;
+      out_of_range) v="9999-99-99T99:99:99Z" ;;
+    esac
+    cache=$(mk_tmp_cache); body=$(mktemp)
+    printf '{"limit_type":"daily_quota","limit":1000,"plan_display_name":"Free","period_resets_at":"%s","resets_at":"%s","upgrade_url":"https://getaxonflow.com/saas-pricing/"}' "$v" "$v" >"$body"
+    out=$(run_envelope "$cache" community-saas 429 "$body")
+    assert_eq "$label: plan line stays small" "yes" "$([ "${#out}" -lt 1000 ] && echo yes || echo no)"
+    assert_contains "$label: plan line falls back to the no-reset wording" "$out" "[AxonFlow] Your Free plan reached its limit (daily_quota). AxonFlow is not governing calls until the limit resets or an upgrade: https://getaxonflow.com/saas-pricing/"
+    assert_not_contains "$label: no reset time on the plan line" "$out" "It resets at"
+    assert_eq "$label: AXONFLOW_LIMIT_RESUMES_AT empty" "" "$(printf '%s\n' "$out" | sed -n 's/^RESUMES=//p')"
+    rm -rf "$cache"; cache=$(mk_tmp_cache)
+    printf '{"limit_type":"daily_quota","resets_at":"%s"}' "$v" >"$body"
+    out=$(run_envelope "$cache" community-saas 429 "$body")
+    assert_eq "$label: older line stays small" "yes" "$([ "${#out}" -lt 1000 ] && echo yes || echo no)"
+    assert_contains "$label: older line still states the limit" "$out" "AxonFlow limit reached (daily_quota)"
+    assert_not_contains "$label: no reset time on the older line" "$out" "It resets at"
+    rm -rf "$cache" "$body"
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Test 22: an upgrade_url whose host label starts with "-" is not printed;
+# the pricing page is printed instead.
+# ---------------------------------------------------------------------------
+test_upgrade_url_leading_dash_label() {
+  local cache body out url
+  for url in "https://-x.getaxonflow.com/" "https://a.-b.getaxonflow.com/x"; do
+    cache=$(mk_tmp_cache); body=$(mktemp)
+    printf '{"limit_type":"daily_quota","limit":1000,"plan_display_name":"Free","upgrade_url":"%s"}' "$url" >"$body"
+    out=$(run_envelope "$cache" community-saas 429 "$body")
+    assert_not_contains "url=$url: not printed" "$out" "$url"
+    assert_eq "url=$url: the pricing page instead" "https://getaxonflow.com/saas-pricing/" "$(printf '%s\n' "$out" | sed -n 's/^LINK=//p')"
+    rm -rf "$cache" "$body"
+  done
+  cache=$(mk_tmp_cache); body=$(mktemp)
+  printf '{"limit_type":"daily_quota","limit":1000,"plan_display_name":"Free","upgrade_url":"https://portal.try.getaxonflow.com/hosted/start"}' >"$body"
+  out=$(run_envelope "$cache" community-saas 429 "$body")
+  assert_eq "a normal subdomain is kept" "https://portal.try.getaxonflow.com/hosted/start" "$(printf '%s\n' "$out" | sed -n 's/^LINK=//p')"
+  rm -rf "$cache" "$body"
+}
+
+# ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
 run_test "T1: 429 daily-quota envelope" test_429_daily_quota
@@ -913,6 +966,8 @@ run_test "T17: a Hosted envelope that names the plan prints the plan-named line"
 run_test "T18: without plan_display_name the earlier wording is unchanged" test_plan_fallback_without_field
 run_test "T19: hostile plan values are sanitised" test_plan_values_sanitised
 run_test "T20: per-minute, feature and self-hosted plan limits" test_plan_per_minute_and_feature_limits
+run_test "T21: a long, malformed or out-of-range reset time is never printed" test_reset_time_bounds
+run_test "T22: an upgrade_url host label starting with - is not printed" test_upgrade_url_leading_dash_label
 
 echo
 echo "==============================="

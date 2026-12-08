@@ -150,12 +150,24 @@ _axonflow_plan_name() {
   printf '%s' "$1" | tr -cd 'A-Za-z0-9 ' | tr -s ' ' | cut -c1-40 | sed 's/^ //; s/ $//'
 }
 
+# _axonflow_rfc3339_ok <value>: 0 for a plain RFC 3339 timestamp with every
+# field in range (month 01-12, day 01-31, hour 00-23, minute and second
+# 00-59). The length (at most 40) is checked before the pattern, so a
+# server-sent value of any size never reaches the regex or the output.
+_axonflow_rfc3339_ok() {
+  local v="$1" re='^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]{1,9})?(Z|[+-][0-9]{2}:[0-9]{2})$'
+  [ "${#v}" -le 40 ] || return 1
+  [[ "$v" =~ $re ]] || return 1
+  local mo=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]})) h=$((10#${BASH_REMATCH[4]})) mi=$((10#${BASH_REMATCH[5]})) se=$((10#${BASH_REMATCH[6]}))
+  [ "$mo" -ge 1 ] && [ "$mo" -le 12 ] && [ "$d" -ge 1 ] && [ "$d" -le 31 ] && [ "$h" -le 23 ] && [ "$mi" -le 59 ] && [ "$se" -le 59 ]
+}
+
 # _axonflow_plan_resumes_at <limit_type> <period_resets_at>: the period reset
 # time when it is a plain RFC 3339 timestamp. A per-minute or plain rate limit
 # resets within the minute, so the billing period's end is not its resume time.
 _axonflow_plan_resumes_at() {
   case "$1" in per_minute|rate_limited) return 0 ;; esac
-  if [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9:]+)$ ]]; then
+  if _axonflow_rfc3339_ok "$2"; then
     printf '%s' "$2"
   fi
 }
@@ -163,7 +175,7 @@ _axonflow_plan_resumes_at() {
 # _axonflow_upgrade_link <raw>: the envelope's upgrade_url when it is an https
 # URL on getaxonflow.com with a plain path; the public pricing page otherwise.
 _axonflow_upgrade_link() {
-  local re='^https://([a-z0-9-]+[.])*getaxonflow[.]com(/[A-Za-z0-9._~/?=&%-]*)?$'
+  local re='^https://([a-z0-9][a-z0-9-]*[.])*getaxonflow[.]com(/[A-Za-z0-9._~/?=&%-]*)?$'
   if [ "${#1}" -le 200 ] && [[ "$1" =~ $re ]]; then
     printf '%s' "$1"
   else
@@ -283,7 +295,7 @@ axonflow_handle_envelope_response() {
     local resets="" type_word
     type_word=$(printf '%s' "$limit_type" | tr -cd 'a-z_' | cut -c1-40)
     # The server's resets_at is printed only as a plain RFC 3339 timestamp.
-    if [[ "$resets_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9:]+)$ ]]; then
+    if _axonflow_rfc3339_ok "$resets_at"; then
       resets=" It resets at ${resets_at}."
     fi
     # A Hosted envelope that names the plan gets one plan-named line: which
