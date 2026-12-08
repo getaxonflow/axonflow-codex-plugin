@@ -1527,6 +1527,89 @@ TIMED_MAX=4 timed ask "#165: a command ending in 60001 backslashes" "echo x$(rep
 # does not follow its cd, so .. is read from the outer directory.
 want165 "a recursive rm of .. (in ~/a)" 'cd ~/a && bash -c "cd b && rm -rf .."'
 
+echo "--- #166: relative targets are read from the directory the call runs in (tool_input.workdir, else the hook's cwd) ---"
+sbj() { # <hook json>: the seatbelt's reason, empty when allowed; both readers must agree (the jq one reads the directory as the hook does)
+  local a b
+  a=$(HOME="$HOME_FOR_LIB" bash -c '. "$1"; d=$(printf "%s" "$2" | jq -r "$AXONFLOW_JQ_CALL_DIR"); axonflow_catastrophic_reason "$(printf "%s" "$2" | jq -r ".tool_name // empty")" "$(printf "%s" "$2" | jq -c ".tool_input // {}")" "$d"' _ "$LIB" "$1")
+  b=$(HOME="$HOME_FOR_LIB" bash -c '. "$1"; axonflow_catastrophic_reason_nojq "$2"' _ "$LIB" "$1")
+  [ "$a" = "$b" ] || { printf 'READERS DIFFER: jq=%s nojq=%s' "$a" "$b"; return; }
+  printf '%s' "$a"
+}
+wantj() { # <expected reason> <label> <hook json>
+  local r; r=$(sbj "$3")
+  [ "$r" = "$1" ] && pass "#166: $2 -> ${r:-allowed}" || fail "#166: $2: got '${r}', want '${1}'"
+}
+cj() { jq -cn --arg c "$2" --arg d "$1" '{hook_event_name: "PreToolUse", tool_name: "exec_command", tool_input: {cmd: $c}, session_id: "s-166", cwd: $d}'; }
+wj() { jq -cn --arg c "$3" --arg d "$1" --arg w "$2" '{hook_event_name: "PreToolUse", tool_name: "exec_command", tool_input: {cmd: $c, workdir: $w}, session_id: "s-166", cwd: $d}'; }
+want166() { wantj "$1" "in $2: $3" "$(cj "$2" "$3")"; }
+H=$HOME_FOR_LIB
+want166 "a recursive rm of . (in ~)" "$H" 'rm -rf .'
+want166 "a recursive rm of * (in ~)" "$H" 'rm -rf *'
+want166 'a recursive rm of $PWD (in ~)' "$H" 'rm -rf $PWD'
+want166 "a recursive rm of .. (in $H/x)" "$H/x" 'rm -rf ..'
+want166 "a recursive rm of ../.. (in $H/x/y)" "$H/x/y" 'rm -rf ../..'
+want166 "a recursive chmod of . (in /)" / 'chmod -R 777 .'
+want166 "a recursive rm of usr (in /)" / 'rm -rf usr'
+want166 "a recursive rm of someone (in /Users)" /Users 'rm -rf someone'
+want166 "a find that deletes under . (in ~)" "$H" "find . -not -name '*.pyc' -delete"
+want166 "a recursive rm of . (in ~) (through xargs)" "$H" 'ls | xargs rm -rf'
+want166 "an rsync --delete into . (in ~)" "$H" 'rsync -a --delete empty/ .'
+want166 "a recursive rm of . (in $H)" "$H/proj" 'cd .. && rm -rf .'
+want166 "a recursive rm of . (in ~)" "$H/./proj/.." 'rm -rf .'
+for dc in "/tmp/x/y|rm -rf .." "$H/proj|rm -rf *" "$H|rm -rf ./node_modules" "$H|find . -name '*.pyc' -delete" "$H|chown -R me ./x" \
+          "/|rm -rf tmp/x" "$H|cd /tmp/x && rm -rf ." "$H/proj|cd .. && rm -rf proj" \
+          "proj|rm -rf .." "~|rm -rf ." '$HOME|rm -rf *' "~/x|rm -rf .." "|rm -rf ." "/Users/*|rm -rf ." "/Users/axf-t?st-user|rm -rf ." "$(printf '/Users/axf-t\303\251st|rm -rf .')" "$H/../$(printf 'x%.0s' $(seq 4100))|rm -rf .."; do
+  want166 "" "${dc%%|*}" "${dc#*|}"
+done
+# The tool's workdir is where the call runs: it wins over the cwd, a relative
+# one is joined to the cwd, and one that cannot be used leaves the directory
+# unknown (never the cwd).
+wantj "a recursive rm of . (in ~)" "workdir ~, cwd /tmp: rm -rf ." "$(wj /tmp "$H" 'rm -rf .')"
+wantj "" "workdir /tmp/x, cwd ~: rm -rf ." "$(wj "$H" /tmp/x 'rm -rf .')"
+wantj "" "workdir proj, cwd ~: rm -rf *" "$(wj "$H" proj 'rm -rf *')"
+wantj "a recursive rm of * (in ~)" "workdir .., cwd ~/x: rm -rf *" "$(wj "$H/x" .. 'rm -rf *')"
+wantj "" "workdir .., no cwd: rm -rf *" "$(jq -cn '{tool_name: "exec_command", tool_input: {cmd: "rm -rf *", workdir: ".."}}')"
+wantj "" "workdir ~/x (relative), no cwd: rm -rf .." "$(jq -cn '{tool_name: "exec_command", tool_input: {cmd: "rm -rf ..", workdir: "x"}}')"
+wantj "" "workdir empty, cwd ~: rm -rf ." "$(wj "$H" "" 'rm -rf .')"
+wantj "" "workdir null, cwd ~: rm -rf ." "$(jq -cn --arg d "$H" '{tool_name: "exec_command", tool_input: {cmd: "rm -rf .", workdir: null}, cwd: $d}')"
+wantj "" "workdir 5, cwd ~: rm -rf ." "$(jq -cn --arg d "$H" '{tool_name: "exec_command", tool_input: {cmd: "rm -rf .", workdir: 5}, cwd: $d}')"
+wantj "a recursive rm of . (in ~)" "shell tool, argv, workdir ~" "$(jq -cn --arg w "$H" '{tool_name: "shell", tool_input: {command: ["bash", "-lc", "rm -rf ."], workdir: $w}, cwd: "/tmp"}')"
+wantj "" "a workdir outside tool_input is not read" "$(jq -cn --arg w "$H" '{tool_name: "exec_command", x: {workdir: $w}, tool_input: {cmd: "rm -rf ."}, cwd: "/tmp"}')"
+wantj "" "a cwd or workdir nested in tool_input is not read" "$(jq -cn --arg w "$H" '{tool_name: "exec_command", tool_input: {cmd: "rm -rf .", env: {cwd: $w, workdir: $w}}, cwd: "/tmp"}')"
+# Escapes: printable ASCII decodes the same with jq and without; anything else
+# (a NUL, a line break, a non-ASCII letter, raw or escaped) is no directory.
+wantj "a recursive rm of . (in ~)" 'cwd with \/ and /' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ."},"cwd":"\/Users/axf-test-user"}'
+wantj "a recursive rm of . (in ~)" 'cwd spelled with \u002f' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ."},"cwd":"\u002fUsers\u002Faxf-test-user"}'
+wantj "" 'cwd ending in \u0000' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ."},"cwd":"/Users/axf-test-user\u0000"}'
+wantj "" 'cwd with \u000a' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ."},"cwd":"/Users/axf-test-user\u000a"}'
+wantj "" 'cwd with \n' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ."},"cwd":"/Users/axf-test-user\n"}'
+wantj "" 'cwd with é' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf .","workdir":"proj"},"cwd":"/Users/axf-tést"}'
+wantj "" 'cwd with \t' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ."},"cwd":"/Users/axf-test-user\t"}'
+wantj "" 'cwd with \\u002f (a backslash, then u002f)' '{"tool_name":"exec_command","tool_input":{"cmd":"rm -rf ."},"cwd":"\\u002fUsers"}'
+# Without jq, what cannot be read for sure is unreadable (rc 2: denied as
+# the person's to run), never a guess at the directory.
+for j in '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},"cwd":"/a","cwd":"/b"}' \
+         '{"tool_name":"exec_command","tool_input":{"cmd":"ls","workdir":"/a","workdir":"/b"}}' \
+         '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},"c\u0077d":"/a"}' \
+         '{"tool_name":"exec_command","tool_input":{"cmd":"ls","w\u006frkdir":"/a"}}' \
+         '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},"cwd":"/a\qb"}' \
+         '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},"cwd":"/a\u00zzb"}'; do
+  r=$(env -i PATH="$NJ" HOME="$T/h" /bin/bash -p -c '. "$1"; _axonflow_nojq_command_v "$2"; printf "%s" "$?"' _ "$LIB" "$j")
+  [ "$r" = 2 ] && pass "#166 reader: unreadable without jq: $j" || fail "#166 reader read: $j (rc $r)"
+done
+r=$(env -i PATH="$NJ" HOME="$T/h" /bin/bash -p -c '. "$1"; _axonflow_nojq_command_v "$2"; printf "%s|%s|%s" "$?" "$_AXF_DIR" "$_AXF_CMD"' _ "$LIB" '{"tool_name":"exec_command","tool_input":{"cmd":"ls","workdir":"x y'"'"'z"},"cwd":"/a b"}')
+[ "$r" = "0|/a b/x y'z|ls" ] && pass "#166 reader: the directory, shell-quoted through the eval" || fail "#166 reader, directory: $r"
+# Through the hook, with jq and without.
+for c in 'rm -rf .' 'rm -rf *' 'find . -delete'; do
+  fresh; run_hook "$PRE" "$(cj "$T/h" "$c")"; [ "$(cxmap)" = deny ] && pass "#166 hook denies in the home directory: $c" || fail "#166 hook did not deny in the home directory: $c"
+  fresh; run_hook "$PRE" "$(wj /tmp "$T/h" "$c")"; [ "$(cxmap)" = deny ] && pass "#166 hook denies with workdir ~: $c" || fail "#166 hook did not deny with workdir ~: $c"
+  fresh; nj "$(cj "$T/h" "$c")"; [ "$RC" = 2 ] && grep -q 'seatbelt' "$T/nj-err" && pass "#166 hook, no jq, denies in the home directory: $c" || fail "#166 hook, no jq, did not deny: rc=$RC $c"
+  fresh; nj "$(wj /tmp "$T/h" "$c")"; [ "$RC" = 2 ] && grep -q 'seatbelt' "$T/nj-err" && pass "#166 hook, no jq, denies with workdir ~: $c" || fail "#166 hook, no jq, did not deny with workdir ~: rc=$RC $c"
+done
+fresh; mkdir -p "$T/h/proj"; run_hook "$PRE" "$(cj "$T/h/proj" 'rm -rf *')"; [ "$(cxmap)" != deny ] && pass "#166 hook: rm -rf * in a project runs" || fail "#166 hook denied rm -rf * in a project"
+fresh; mkdir -p "$T/h/proj"; run_hook "$PRE" "$(wj "$T/h" proj 'rm -rf *')"; [ "$(cxmap)" != deny ] && pass "#166 hook: rm -rf * with workdir proj runs" || fail "#166 hook denied rm -rf * with workdir proj"
+fresh; mkdir -p "$T/h/proj"; nj "$(wj "$T/h" proj 'rm -rf *')"; ! grep -q 'seatbelt' "$T/nj-err" && pass "#166 hook, no jq: rm -rf * with workdir proj is not the seatbelt's" || fail "#166 hook, no jq, denied rm -rf * with workdir proj"
+
 
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
