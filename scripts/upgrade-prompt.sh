@@ -130,6 +130,54 @@ _axonflow_iso8601_to_epoch() {
   return 1
 }
 
+# --- Hosted plan named in the limit envelope -----------------------------------
+# A Hosted server's limit envelope names the plan (plan_display_name: "Free",
+# "Hosted Starter", "Hosted Team", "Hosted Scale"), when governance resumes
+# (period_resets_at) and where to upgrade (upgrade_url). The handler below
+# stores sanitised copies in these variables for the hook's warning; each is
+# empty when the envelope does not carry it (an older server), and the warning
+# then keeps its earlier wording. No server string is printed as sent.
+AXONFLOW_LIMIT_PLAN=""
+AXONFLOW_LIMIT_RESUMES_AT=""
+AXONFLOW_LIMIT_UPGRADE_LINK=""
+# Where the upgrade link points when the envelope's upgrade_url is missing or
+# is not an https getaxonflow.com URL.
+AXONFLOW_HOSTED_PRICING_URL="https://getaxonflow.com/saas-pricing/"
+
+# _axonflow_plan_name <raw>: letters, digits and single spaces only, at most 40
+# characters; empty when nothing is left.
+_axonflow_plan_name() {
+  printf '%s' "$1" | tr -cd 'A-Za-z0-9 ' | tr -s ' ' | cut -c1-40 | sed 's/^ //; s/ $//'
+}
+
+# _axonflow_plan_resumes_at <limit_type> <period_resets_at>: the period reset
+# time when it is a plain RFC 3339 timestamp. A per-minute or plain rate limit
+# resets within the minute, so the billing period's end is not its resume time.
+_axonflow_plan_resumes_at() {
+  case "$1" in per_minute|rate_limited) return 0 ;; esac
+  if [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9:]+)$ ]]; then
+    printf '%s' "$2"
+  fi
+}
+
+# _axonflow_upgrade_link <raw>: the envelope's upgrade_url when it is an https
+# URL on getaxonflow.com with a plain path; the public pricing page otherwise.
+_axonflow_upgrade_link() {
+  local re='^https://([a-z0-9-]+[.])*getaxonflow[.]com(/[A-Za-z0-9._~/?=&%-]*)?$'
+  if [ "${#1}" -le 200 ] && [[ "$1" =~ $re ]]; then
+    printf '%s' "$1"
+  else
+    printf '%s' "$AXONFLOW_HOSTED_PRICING_URL"
+  fi
+}
+
+# _axonflow_request_limit_type <limit_type>: 0 for a limit on request volume,
+# the kind that stops Hosted governance until it resets.
+_axonflow_request_limit_type() {
+  case "$1" in per_minute|rate_limited|daily_quota|monthly_governed_events) return 0 ;; esac
+  return 1
+}
+
 # axonflow_handle_envelope_response <http_code> <body_file> <headers_file>
 #   Detects the structured Hosted limit envelope on the response and, when
 #   present:
@@ -143,6 +191,7 @@ axonflow_handle_envelope_response() {
   local http_code="$1"
   local body_file="$2"
   local headers_file="$3"
+  AXONFLOW_LIMIT_PLAN=""; AXONFLOW_LIMIT_RESUMES_AT=""; AXONFLOW_LIMIT_UPGRADE_LINK=""
 
   if [ -z "$http_code" ] || [ ! -f "$body_file" ]; then
     return 1
@@ -165,7 +214,7 @@ axonflow_handle_envelope_response() {
   #  (b) JSON-RPC wrapped (403 returned via /api/v1/mcp-server tools/call
   #      gates): `{ "result": { "content": [ {"type":"text","text":"<json>"}],
   #      "isError": true } }` where the text payload is the envelope.
-  local limit_type upgrade_tier resets_at
+  local limit_type upgrade_tier resets_at envelope=""
   limit_type=$(jq -r '.limit_type // empty' "$body_file" 2>/dev/null)
   if [ -z "$limit_type" ]; then
     # Try the JSON-RPC wrapped shape.
@@ -175,10 +224,19 @@ axonflow_handle_envelope_response() {
       limit_type=$(echo "$wrapped" | jq -r '.limit_type // empty' 2>/dev/null)
       upgrade_tier=$(echo "$wrapped" | jq -r '.upgrade.tier // empty' 2>/dev/null)
       resets_at=$(echo "$wrapped" | jq -r '.resets_at // empty' 2>/dev/null)
+      envelope="$wrapped"
     fi
   else
     upgrade_tier=$(jq -r '.upgrade.tier // empty' "$body_file" 2>/dev/null)
     resets_at=$(jq -r '.resets_at // empty' "$body_file" 2>/dev/null)
+    envelope=$(cat "$body_file" 2>/dev/null)
+  fi
+  if [ -n "$envelope" ]; then
+    AXONFLOW_LIMIT_PLAN=$(_axonflow_plan_name "$(echo "$envelope" | jq -r '.plan_display_name // empty | strings' 2>/dev/null)")
+  fi
+  if [ -n "$AXONFLOW_LIMIT_PLAN" ]; then
+    AXONFLOW_LIMIT_RESUMES_AT=$(_axonflow_plan_resumes_at "$limit_type" "$(echo "$envelope" | jq -r '.period_resets_at // empty | strings' 2>/dev/null)")
+    AXONFLOW_LIMIT_UPGRADE_LINK=$(_axonflow_upgrade_link "$(echo "$envelope" | jq -r '.upgrade_url // empty | strings' 2>/dev/null)")
   fi
 
   # Any HTTP 429 is a limit, even without the envelope. The Hosted MCP route's
@@ -222,12 +280,27 @@ axonflow_handle_envelope_response() {
   # hook fire. The throttle-until file ensures we still back off the network
   # immediately even when the prompt is suppressed.
   if _axonflow_should_show_prompt_today; then
-    local resets=""
-    if [ -n "$resets_at" ] && [ "$resets_at" != "null" ]; then
+    local resets="" type_word
+    type_word=$(printf '%s' "$limit_type" | tr -cd 'a-z_' | cut -c1-40)
+    # The server's resets_at is printed only as a plain RFC 3339 timestamp.
+    if [[ "$resets_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9:]+)$ ]]; then
       resets=" It resets at ${resets_at}."
     fi
+    # A Hosted envelope that names the plan gets one plan-named line: which
+    # plan, which limit, and (for a request limit in Hosted mode, where calls
+    # run ungoverned) when governance resumes. Without plan_display_name (an
+    # older server) the earlier lines are printed unchanged.
+    if [ -n "$AXONFLOW_LIMIT_PLAN" ]; then
+      if _axonflow_request_limit_type "$limit_type" && [ "${AXONFLOW_MODE:-}" = "community-saas" ]; then
+        [ -n "$AXONFLOW_LIMIT_RESUMES_AT" ] && resets=""
+        echo "[AxonFlow] Your ${AXONFLOW_LIMIT_PLAN} plan reached its limit (${type_word}).${resets} AxonFlow is not governing calls until ${AXONFLOW_LIMIT_RESUMES_AT:-the limit resets} or an upgrade: ${AXONFLOW_LIMIT_UPGRADE_LINK}" >&2
+      else
+        echo "[AxonFlow] Your ${AXONFLOW_LIMIT_PLAN} plan reached a limit (${type_word}).${resets} Upgrade: ${AXONFLOW_LIMIT_UPGRADE_LINK}" >&2
+      fi
+      return 0
+    fi
     {
-      echo "[AxonFlow] AxonFlow limit reached ($(printf '%s' "$limit_type" | tr -cd 'a-z_' | cut -c1-40)); on Hosted, governed tool calls run without governance, with a warning, until it resets.${resets}"
+      echo "[AxonFlow] AxonFlow limit reached (${type_word}); on Hosted, governed tool calls run without governance, with a warning, until it resets.${resets}"
       if [ "$upgrade_tier" = "HostedStarter" ]; then
         echo "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
       fi

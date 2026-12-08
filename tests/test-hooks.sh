@@ -273,6 +273,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif 'RESULT_NO_ALLOWED' in statement:
             # A policy result that carries no boolean 'allowed'.
             resp = {'jsonrpc': '2.0', 'id': body.get('id'), 'result': {'content': [{'type': 'text', 'text': json.dumps({'decision_id': 'no-decision'})}]}}
+        elif 'PLAN_LIMIT_429' in statement:
+            # A Hosted limit envelope that names the plan (plan_display_name,
+            # period_resets_at, upgrade_url); PLAN_LIMIT_429_HOSTILE sends
+            # values the plugin must not print as sent.
+            env = {'error': 'Monthly governed-event allowance reached.', 'limit_type': 'monthly_governed_events', 'tier': 'HostedTeam', 'plan': 'hosted_team', 'plan_display_name': 'Hosted Team', 'limit': 1500000, 'limit_reached_at': '2098-12-20T10:00:00Z', 'period_resets_at': '2099-01-01T00:00:00Z', 'upgrade_url': 'https://getaxonflow.com/saas-pricing/'}
+            if 'HOSTILE' in statement:
+                env.update({'plan_display_name': 'Hosted\u001b[31m Team\nInjected', 'period_resets_at': 'soon; rm -rf ~', 'upgrade_url': 'https://evil.example/phish'})
+            self.send_response(429)
+            self.send_header('Content-Type', 'application/json')
+            self.end_headers()
+            self.wfile.write(json.dumps(env).encode())
+            return
         elif 'HTTP_429_ENVELOPE' in statement:
             # The cap envelope on HTTP 429, JSON-RPC wrapped, with Retry-After.
             resp = {'jsonrpc': '2.0', 'id': body.get('id'), 'result': {'content': [{'type': 'text', 'text': json.dumps({'error': 'Daily request limit reached. Resets at midnight UTC.', 'limit_type': 'daily_quota', 'tier': 'Free', 'limit': 25, 'remaining': 0, 'window': 'daily_utc', 'upgrade': {'tier': 'Pro', 'wording': 'W3Y-TEST-WORDING Free tier limit reached', 'buy_url': 'https://example.invalid/pricing'}})}], 'isError': True}}
@@ -671,6 +683,23 @@ else
         assert_file_exists "Hosted $scenario stamps a back-off" "$TMP_HOSTED/cache/$scenario/axonflow/throttle-until"
     done
     assert_contains "Hosted degraded calls are logged locally" "$(cat "$TMP_HOSTED/config/degraded-audit.jsonl" 2>/dev/null)" '"kind":"limit"'
+    # A limit envelope that names the plan: the warning names it, when
+    # governance resumes and the upgrade link; hostile values are sanitised.
+    run_hosted_hook 'PLAN_LIMIT_429 test' plan
+    MSG=$(printf '%s' "$HOSTED_STDOUT" | jq -r '.systemMessage // empty')
+    assert_eq "Hosted plan limit runs degraded" "0" "$HOSTED_EXIT"
+    assert_contains "Hosted plan limit: the warning names the plan" "$MSG" "AxonFlow: your Hosted Team plan reached its limit (the monthly governed-event allowance is used up)."
+    assert_contains "Hosted plan limit: resumes at the period reset or an upgrade" "$MSG" "AxonFlow is not governing calls until 2099-01-01T00:00:00Z or an upgrade: https://getaxonflow.com/saas-pricing/."
+    assert_contains "Hosted plan limit: calls still run and are logged" "$MSG" "Tool calls are allowed"
+    assert_contains "Hosted plan limit: stderr line names the plan" "$HOSTED_STDERR" "Your Hosted Team plan reached its limit (monthly_governed_events). AxonFlow is not governing calls until 2099-01-01T00:00:00Z or an upgrade: https://getaxonflow.com/saas-pricing/"
+    run_hosted_hook 'PLAN_LIMIT_429_HOSTILE test' plan2
+    MSG=$(printf '%s' "$HOSTED_STDOUT" | jq -r '.systemMessage // empty')
+    assert_eq "Hosted hostile plan runs degraded" "0" "$HOSTED_EXIT"
+    assert_contains "Hosted hostile plan: the name keeps letters, digits and spaces only" "$MSG" "your Hosted31m TeamInjected plan"
+    assert_not_contains "Hosted hostile plan: an unchecked reset time is not printed" "$MSG$HOSTED_STDERR" "rm -rf"
+    assert_not_contains "Hosted hostile plan: an off-site upgrade_url is not printed" "$MSG$HOSTED_STDERR" "evil.example"
+    assert_contains "Hosted hostile plan: the pricing page is printed instead" "$MSG" "or an upgrade: https://getaxonflow.com/saas-pricing/"
+    assert_eq "Hosted hostile plan: no escape byte in the message or stderr" "no" "$(printf '%s%s' "$MSG" "$HOSTED_STDERR" | LC_ALL=C grep -q "$(printf '\033')" && echo yes || echo no)"
     # A stamp forged far ahead does not reach the warning: the deadline shown
     # is only one plausible for the limit the server named.
     mkdir -p "$TMP_HOSTED/cache/forged/axonflow"
