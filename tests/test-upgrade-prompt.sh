@@ -896,7 +896,7 @@ test_plan_per_minute_and_feature_limits() {
 # wording, on the plan-named line and on the older line alike.
 # ---------------------------------------------------------------------------
 test_reset_time_bounds() {
-  local cache body out big v label
+  local cache body out big v label t0
   big="2027-01-01T$(head -c 1048576 /dev/zero | tr '\0' ':')Z"
   for label in one_mb no_fields out_of_range; do
     case "$label" in
@@ -906,14 +906,18 @@ test_reset_time_bounds() {
     esac
     cache=$(mk_tmp_cache); body=$(mktemp)
     printf '{"limit_type":"daily_quota","limit":1000,"plan_display_name":"Free","period_resets_at":"%s","resets_at":"%s","upgrade_url":"https://getaxonflow.com/saas-pricing/"}' "$v" "$v" >"$body"
+    t0=$(date +%s)
     out=$(run_envelope "$cache" community-saas 429 "$body")
+    assert_eq "$label: the handler answers in under 5 s" "yes" "$([ $(( $(date +%s) - t0 )) -lt 5 ] && echo yes || echo no)"
     assert_eq "$label: plan line stays small" "yes" "$([ "${#out}" -lt 1000 ] && echo yes || echo no)"
     assert_contains "$label: plan line falls back to the no-reset wording" "$out" "[AxonFlow] Your Free plan reached its limit (daily_quota). AxonFlow is not governing calls until the limit resets or an upgrade: https://getaxonflow.com/saas-pricing/"
     assert_not_contains "$label: no reset time on the plan line" "$out" "It resets at"
     assert_eq "$label: AXONFLOW_LIMIT_RESUMES_AT empty" "" "$(printf '%s\n' "$out" | sed -n 's/^RESUMES=//p')"
     rm -rf "$cache"; cache=$(mk_tmp_cache)
     printf '{"limit_type":"daily_quota","resets_at":"%s"}' "$v" >"$body"
+    t0=$(date +%s)
     out=$(run_envelope "$cache" community-saas 429 "$body")
+    assert_eq "$label: the older path answers in under 5 s" "yes" "$([ $(( $(date +%s) - t0 )) -lt 5 ] && echo yes || echo no)"
     assert_eq "$label: older line stays small" "yes" "$([ "${#out}" -lt 1000 ] && echo yes || echo no)"
     assert_contains "$label: older line still states the limit" "$out" "AxonFlow limit reached (daily_quota)"
     assert_not_contains "$label: no reset time on the older line" "$out" "It resets at"
@@ -943,6 +947,30 @@ test_upgrade_url_leading_dash_label() {
 }
 
 # ---------------------------------------------------------------------------
+# Test 23: a reset time whose day does not exist in its month (29 February
+# outside a leap year, 31 February, 31 April) or whose offset is out of range
+# (+99:99, +24:00) is never printed; a real leap day is.
+# ---------------------------------------------------------------------------
+test_reset_time_calendar_and_offset() {
+  local cache body out v
+  for v in 2027-02-29T00:00:00Z 1900-02-29T00:00:00Z 2027-02-31T00:00:00Z 2027-04-31T00:00:00Z 2027-01-01T00:00:00+99:99 2027-01-01T00:00:00+24:00 2027-01-01T00:00:00-12:60; do
+    cache=$(mk_tmp_cache); body=$(mktemp)
+    printf '{"limit_type":"daily_quota","limit":1000,"plan_display_name":"Free","period_resets_at":"%s","upgrade_url":"https://getaxonflow.com/saas-pricing/"}' "$v" >"$body"
+    out=$(run_envelope "$cache" community-saas 429 "$body")
+    assert_contains "$v: falls back to the no-reset wording" "$out" "until the limit resets or an upgrade"
+    assert_not_contains "$v: not printed" "$out" "$v"
+    rm -rf "$cache" "$body"
+  done
+  for v in 2028-02-29T00:00:00Z 2000-02-29T00:00:00Z 2027-12-31T23:59:59.5-23:59; do
+    cache=$(mk_tmp_cache); body=$(mktemp)
+    printf '{"limit_type":"daily_quota","limit":1000,"plan_display_name":"Free","period_resets_at":"%s","upgrade_url":"https://getaxonflow.com/saas-pricing/"}' "$v" >"$body"
+    out=$(run_envelope "$cache" community-saas 429 "$body")
+    assert_contains "$v: a real date is printed" "$out" "until $v or an upgrade"
+    rm -rf "$cache" "$body"
+  done
+}
+
+# ---------------------------------------------------------------------------
 # Run all tests
 # ---------------------------------------------------------------------------
 run_test "T1: 429 daily-quota envelope" test_429_daily_quota
@@ -968,6 +996,7 @@ run_test "T19: hostile plan values are sanitised" test_plan_values_sanitised
 run_test "T20: per-minute, feature and self-hosted plan limits" test_plan_per_minute_and_feature_limits
 run_test "T21: a long, malformed or out-of-range reset time is never printed" test_reset_time_bounds
 run_test "T22: an upgrade_url host label starting with - is not printed" test_upgrade_url_leading_dash_label
+run_test "T23: impossible days and offsets are not printed" test_reset_time_calendar_and_offset
 
 echo
 echo "==============================="
