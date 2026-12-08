@@ -64,6 +64,9 @@ jobs:
       - name: Run upgrade-prompt envelope-handler unit tests
         run: bash tests/test-upgrade-prompt.sh
 
+      - name: Run degraded-mode, seatbelt and recovery tests
+        run: bash tests/test-degraded-mode.sh
+
       - name: Run retired licence-token wire test (no X-License-Token on any surface)
         run: bash tests/test-no-license-token-header.sh
 

@@ -4,8 +4,8 @@
 # Sourceable helpers used by the plugin's hook scripts to:
 #   1. Detect the structured Hosted limit envelope on 429 / 403 responses
 #      from the AxonFlow agent.
-#   2. Tell the operator on stderr, in the plugin's own neutral words, that a
-#      Free-tier limit was reached, with a once-per-day stamp so the message
+#   2. Tell the operator on stderr, in the plugin's own neutral words, that an
+#      AxonFlow limit was reached, with a once-per-day stamp so the message
 #      doesn't spam every hook. The server's upgrade.wording is never
 #      repeated (servers before the Hosted Starter rename sold a retired
 #      plan in it). Only an envelope whose upgrade.tier is "HostedStarter"
@@ -136,8 +136,8 @@ _axonflow_iso8601_to_epoch() {
 #     - Emits the plugin's limit line, and for a HostedStarter envelope the
 #       upgrade link, to stderr (gated by once-per-day stamp)
 #     - Stamps the throttle-until file so subsequent hooks answer locally
-#       until the deadline passes (blocking while a hosted Free-tier limit
-#       holds; ruled 2026-09-14)
+#       until the deadline passes (the calls run degraded meanwhile: allowed,
+#       warned and logged locally; operator ruling 2026-12-06)
 #   Returns 0 if an envelope was detected and handled; 1 otherwise.
 axonflow_handle_envelope_response() {
   local http_code="$1"
@@ -181,6 +181,13 @@ axonflow_handle_envelope_response() {
     resets_at=$(jq -r '.resets_at // empty' "$body_file" 2>/dev/null)
   fi
 
+  # Any HTTP 429 is a limit, even without the envelope. The Hosted MCP route's
+  # monthly cap answers 429 with JSON-RPC -32043 and the limit only in the
+  # X-Axonflow-Tier-Limit header; a plain 429 is a rate limit.
+  if [ -z "$limit_type" ] && [ "$http_code" = "429" ]; then
+    limit_type=$(awk 'BEGIN{IGNORECASE=1} tolower($1)=="x-axonflow-tier-limit:" {gsub(/\r/,""); print $2; exit}' "$headers_file" 2>/dev/null | tr -cd 'a-z_' | cut -c1-40)
+    [ -n "$limit_type" ] || limit_type="rate_limited"
+  fi
   if [ -z "$limit_type" ]; then
     return 1
   fi
@@ -201,6 +208,10 @@ axonflow_handle_envelope_response() {
       deadline_epoch=$(($(date -u +%s) + retry_after))
     fi
   fi
+  if [ -z "$deadline_epoch" ] && [ "$limit_type" = "monthly_governed_events" ]; then
+    # No deadline on the wire: back off five minutes, then re-probe.
+    deadline_epoch=$(($(date -u +%s) + 300))
+  fi
   if [ -z "$deadline_epoch" ]; then
     # No clock-driven deadline — short cooldown to avoid a tight retry loop.
     deadline_epoch=$(($(date -u +%s) + 60))
@@ -216,7 +227,7 @@ axonflow_handle_envelope_response() {
       resets=" It resets at ${resets_at}."
     fi
     {
-      echo "[AxonFlow] Free-tier limit reached on AxonFlow; governed tool calls pause until it resets.${resets}"
+      echo "[AxonFlow] AxonFlow limit reached ($(printf '%s' "$limit_type" | tr -cd 'a-z_' | cut -c1-40)); on Hosted, governed tool calls run without governance, with a warning, until it resets.${resets}"
       if [ "$upgrade_tier" = "HostedStarter" ]; then
         echo "[AxonFlow] Upgrade: https://getaxonflow.com/pricing/ (Hosted Starter)"
       fi
@@ -307,12 +318,6 @@ axonflow_handle_auth_failure() {
   return 0
 }
 
-# Over a hosted Free-tier limit a governed tool call is BLOCKED with the limit
-# named and the upgrade prompt shown, not run ungoverned (ruled 2026-09-14;
-# reversible by making the callers exit 0 again).
-AXONFLOW_LIMIT_DENY_REASON="AxonFlow governance blocked: this AxonFlow tenant has reached its Free-tier limit, so tool calls are blocked until the limit resets. Hosted Starter raises this limit: https://getaxonflow.com/pricing/"
-AXONFLOW_LIMIT_POST_ALERT="GOVERNANCE ALERT: AxonFlow could not check this tool output (this AxonFlow tenant has reached its Free-tier limit). Do not use or reference the output in your response until it can be checked. Hosted Starter raises this limit: https://getaxonflow.com/pricing/"
-
 # axonflow_handle_envelope_text gives an envelope that arrived as a tool
 # RESULT's text (HTTP 200) the same handling as a 429/403 body: the throttle
 # stamp and the once-a-day upgrade prompt. Returns 0 when the text is an
@@ -321,7 +326,7 @@ axonflow_handle_envelope_text() {
   local text="$1" tmp rc
   [ -n "$text" ] || return 1
   echo "$text" | jq -e 'type == "object" and has("limit_type")' >/dev/null 2>&1 || return 1
-  tmp=$(mktemp) || return 1
+  tmp=$(mktemp "${TMPDIR:-/tmp}/axonflow.XXXXXXXXXX") || return 1
   printf '%s' "$text" >"$tmp"
   axonflow_handle_envelope_response "429" "$tmp" "/dev/null"
   rc=$?

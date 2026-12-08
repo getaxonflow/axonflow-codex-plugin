@@ -12,19 +12,23 @@ unset AXONFLOW_ENDPOINT AXONFLOW_AUTH AXONFLOW_MCP_AUTHORIZATION
 # A fresh hook may tell the user where to start, but cannot create a tenant.
 AXONFLOW_MODE=community-saas bash -c '. "$1"; test -z "${AXONFLOW_AUTH:-}"' _ "$PLUGIN_DIR/scripts/community-saas-bootstrap.sh"
 test ! -e "$HOME/.config/axonflow/try-registration.json"
-if printf '%s\n' '{"tool_name":"Shell","tool_input":{"command":"echo hi"}}' | bash "$PLUGIN_DIR/scripts/pre-tool-check.sh" >"$TEST_HOME/cold.out" 2>"$TEST_HOME/cold.err"; then
-  echo 'FAIL: unlinked Hosted hook allowed a tool call' >&2
+# Unlinked, the call runs degraded (operator ruling 2026-12-06): allowed, with
+# a warning that names the Portal and the exact link command.
+if ! printf '%s\n' '{"tool_name":"Bash","tool_input":{"command":"echo hi"}}' | bash "$PLUGIN_DIR/scripts/pre-tool-check.sh" >"$TEST_HOME/cold.out" 2>"$TEST_HOME/cold.err"; then
+  echo 'FAIL: unlinked Hosted hook blocked a tool call instead of degrading' >&2
   exit 1
-else
-  test "$?" = 2
 fi
-test ! -s "$TEST_HOME/cold.out"
-rg -q 'Governance blocked: open https://portal.try.getaxonflow.com/hosted/start' "$TEST_HOME/cold.err"
-if env PATH=/nonexistent HOME="$TEST_HOME" /bin/bash "$PLUGIN_DIR/scripts/pre-tool-check.sh" </dev/null >"$TEST_HOME/no-deps.out" 2>"$TEST_HOME/no-deps.err"; then
-  echo 'FAIL: Hosted hook allowed a call without jq and curl' >&2
+jq -r '.systemMessage' "$TEST_HOME/cold.out" | grep -q 'https://portal.try.getaxonflow.com/hosted/start'
+jq -r '.systemMessage' "$TEST_HOME/cold.out" | grep -q 'hosted-link.mjs'
+test ! -e "$HOME/.config/axonflow/try-registration.json"
+mkdir -p "$PLUGIN_DIR/tests/.run"
+NODEPS=$(mktemp -d "$PLUGIN_DIR/tests/.run/nodeps.XXXXXX")
+: > "$NODEPS/.path-only"   # the hooks then see only this empty directory (scripts/lib/hook-env.sh)
+rc=0; env PATH="$NODEPS" HOME="$TEST_HOME" /bin/bash "$PLUGIN_DIR/scripts/pre-tool-check.sh" </dev/null >"$TEST_HOME/no-deps.out" 2>"$TEST_HOME/no-deps.err" || rc=$?
+rm -rf -- "$NODEPS"
+if [ "$rc" != 2 ]; then
+  echo "FAIL: Hosted hook allowed a call without jq and curl (rc=$rc)" >&2
   exit 1
-else
-  test "$?" = 2
 fi
 rg -q 'Governance blocked: install jq and curl' "$TEST_HOME/no-deps.err"
 

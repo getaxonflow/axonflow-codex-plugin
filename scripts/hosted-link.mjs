@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Link this plugin to a verified Hosted account without browser-side secrets.
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, renameSync, writeFileSync, chmodSync, linkSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, writeFileSync, chmodSync, linkSync, unlinkSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 
@@ -31,7 +31,7 @@ async function post(url, value) {
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
-    process.stdout.write('Usage: node scripts/hosted-link.mjs [--portal HTTPS_ORIGIN --endpoint HTTPS_ORIGIN] [--replace]\n');
+    process.stdout.write('Usage: node scripts/hosted-link.mjs [--portal HTTPS_ORIGIN --endpoint HTTPS_ORIGIN] [--replace]\n       node scripts/hosted-link.mjs --unlink   (stop using AxonFlow Hosted on this installation)\n');
     return;
   }
   let portal = defaultPortal;
@@ -39,10 +39,12 @@ async function main() {
   let explicitPortal = false;
   let explicitEndpoint = false;
   let replace = false;
+  let unlink = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--portal' && args[i + 1]) { portal = args[++i]; explicitPortal = true; }
     else if (args[i] === '--endpoint' && args[i + 1]) { endpoint = args[++i]; explicitEndpoint = true; }
     else if (args[i] === '--replace') replace = true;
+    else if (args[i] === '--unlink') unlink = true;
     else throw new Error('Unknown or incomplete option');
   }
   if (explicitPortal !== explicitEndpoint) throw new Error('Specify both --portal and --endpoint for a nondefault environment');
@@ -50,6 +52,19 @@ async function main() {
   endpoint = origin(endpoint);
   const configDir = process.env.AXONFLOW_CONFIG_DIR || join(homedir(), '.config', 'axonflow');
   const destination = join(configDir, 'hosted-codex.json');
+  // The install marker (degraded-mode.sh, axonflow_install_was_linked):
+  // once this installation ran linked, a missing credential blocks every
+  // tool call. Unlinking on purpose is the person's step, run here.
+  const cacheDir = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'axonflow');
+  const defaults = [join(homedir(), '.config', 'axonflow'), join(homedir(), '.cache', 'axonflow')];
+  const markers = [...new Set([configDir, cacheDir, ...defaults])]
+    .flatMap((d) => [join(d, 'install-linked'), join(d, 'linked-sessions')]);
+  if (unlink) {
+    if (args.length !== 1) throw new Error('--unlink takes no other option');
+    for (const target of [destination, ...markers]) rmSync(target, { recursive: true, force: true });
+    process.stdout.write(`Unlinked. Removed ${destination} and the linked markers. Tool calls now run without AxonFlow governance, with a warning, until you link again.\n`);
+    return;
+  }
   if (existsSync(destination) && !replace) {
     throw new Error('A credential already exists. Use --replace only to switch this installation to a new link.');
   }

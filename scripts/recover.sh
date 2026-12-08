@@ -110,7 +110,7 @@ cmd_request() {
   local SCRIPT_DIR="${SCRIPT_DIR:-$(cd "$(dirname "$0")" && pwd)}"
   . "${SCRIPT_DIR}/client-header.sh"
   local body http_code
-  body=$(curl -sS --max-time "$TIMEOUT" -X POST "$ENDPOINT/api/v1/recover" \
+  body=$(curl -q -sS --max-time "$TIMEOUT" -X POST "$ENDPOINT/api/v1/recover" \
     -H "Content-Type: application/json" \
     -H "X-Axonflow-Client: ${AXONFLOW_CLIENT_HEADER}" \
     -d "$(jq -n --arg e "$email" '{email:$e}')" \
@@ -168,7 +168,7 @@ cmd_verify() {
   local SCRIPT_DIR="${SCRIPT_DIR:-$(cd "$(dirname "$0")" && pwd)}"
   . "${SCRIPT_DIR}/client-header.sh"
   local body http_code
-  body=$(curl -sS --max-time "$TIMEOUT" -X POST "$ENDPOINT/api/v1/recover/verify" \
+  body=$(curl -q -sS --max-time "$TIMEOUT" -X POST "$ENDPOINT/api/v1/recover/verify" \
     -H "Content-Type: application/json" \
     -H "X-Axonflow-Client: ${AXONFLOW_CLIENT_HEADER}" \
     -d "$(jq -n --arg t "$token" '{token:$t}')" \
