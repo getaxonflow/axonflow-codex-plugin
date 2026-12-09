@@ -1627,6 +1627,50 @@ fresh; mkdir -p "$T/h/proj"; run_hook "$PRE" "$(wj "$T/h" proj 'rm -rf *')"; [ "
 fresh; mkdir -p "$T/h/proj"; nj "$(wj "$T/h" proj 'rm -rf *')"; ! grep -q 'seatbelt' "$T/nj-err" && pass "#166 hook, no jq: rm -rf * with workdir proj is not the seatbelt's" || fail "#166 hook, no jq, denied rm -rf * with workdir proj"
 
 
+echo "--- #172: a glob of wildcards, classes and dots names a protected directory's contents ---"
+# .[!.]*, .??*, ?*, [a-z]* in a protected directory match its entries (all
+# its dotfiles, or all of it), so they read like * and .*. A literal part
+# (*.pyc, .[!.]*.log, [.]cache) names specific entries and does not.
+for c in '.[!.]*' '.??*' './.[!.]*' '.[^.]*' '..?*' '?*' '[a-z]*' '[[:alpha:]]*' '.[[:alnum:]]*' '.[!.]*/'; do
+  want166 "a recursive rm of $c (in ~)" "$H" "rm -rf $c"
+done
+want166 "a recursive rm of .[!.]* (in ~)" /tmp 'cd ~ && rm -rf .[!.]*'
+want166 "a recursive rm of .[!.]* (in ~)" /tmp 'cd ~; rm -rf .[!.]*'
+want166 "a recursive rm of .[!.]* (in ~)" "$H" 'rm -fr -- .[!.]*'
+want166 "a recursive rm of .[!.]* (in ~)" "$H" 'sudo rm -rf .[!.]*'
+want166 "a recursive rm of [!.]* (in ~)" "$H" 'rm -rf {.,}[!.]*'
+for c in '~/.[!.]*' '$HOME/.??*' '/.[!.]*' '/usr/local/.??*' "$H/.[!.]*" '~/x/../.[!.]*'; do
+  want166 "a recursive rm of $c" /tmp "rm -rf $c"
+done
+want166 'a recursive rm of $HOME/.[^.]*' /tmp 'rm -rf ${HOME}/.[^.]*'
+want166 "a recursive rm of ~/.[!.]*" /tmp "bash -c 'rm -rf ~/.[!.]*'"
+# Every other check that reads * reads these the same way.
+want166 "a recursive chmod of .[!.]* (in ~)" "$H" 'chmod -R go-rwx .[!.]*'
+want166 "a recursive chown of .[!.]* (in ~)" "$H" 'chown -R me .[!.]*'
+want166 "a recursive rm of .[!.]* (in ~) (through xargs)" "$H" 'ls -d .[!.]* | xargs rm -rf'
+want166 "a find that deletes under .[!.]* (in ~)" "$H" 'find .[!.]* -delete'
+want166 "an rsync --delete into ?* (in ~)" "$H" 'rsync -a --delete /tmp/x/ ?*'
+# Controls: a literal part, a place that is not protected, or a command that
+# does not delete.
+for dc in "$H|rm -rf ./*.pyc" "$H|rm -rf .cache" "$H|rm -f ~/.*.swp" "$H|rm -f .zcompdump*" "/tmp|rm -rf ~/.cache/*" "/tmp|rm -rf ~/x/.[!.]*" \
+          "/tmp|rm -rf .[!.]*" "$H/proj|rm -rf .[!.]*" "$H/proj|rm -rf ?*" "$H|rm -rf ..." "$H|rm -rf .[!.]*.log" "$H|rm -rf [.]cache" "$H|rm -rf [" \
+          "$H|rm -rf ~/.[!.]*/x" "$H|ls .[!.]*" "$H|chmod 600 .??*" "$H|mv .[!.]* /tmp/" "$H|cp -r .[!.]* /tmp/b/" "$H|tar czf /tmp/d.tgz .[!.]*"; do
+  want166 "" "${dc%%|*}" "${dc#*|}"
+done
+o=$(bash -c '. "$1"; for w in ".[!.]*" ".??*" "..?*" "?*" "[a-z]*" "[[:alpha:]]*" "*"; do _axonflow_glob_only "$w" || echo "no:$w"; done; for w in "" . .. ... a "*.pyc" ".[!.]*.log" "[.]cache" "[" "[a" ".[!.]x"; do _axonflow_glob_only "$w" && echo "yes:$w"; done' _ "$LIB")
+[ -z "$o" ] && pass "#172 glob_only: wildcards, classes and dots only, with a wildcard or class" || fail "#172 glob_only: $o"
+# The directory the call runs in can come from workdir.
+wantj "a recursive rm of .[!.]* (in ~)" "workdir ~, cwd /tmp: rm -rf .[!.]*" "$(wj /tmp "$H" 'rm -rf .[!.]*')"
+wantj "a recursive rm of .??* (in ~)" "workdir .., cwd ~/x: rm -rf .??*" "$(wj "$H/x" .. 'rm -rf .??*')"
+wantj "" "workdir proj, cwd ~: rm -rf .[!.]*" "$(wj "$H" proj 'rm -rf .[!.]*')"
+for c in 'rm -rf .[!.]*' 'rm -rf .??*'; do
+  fresh; run_hook "$PRE" "$(cj "$T/h" "$c")"; [ "$(cxmap)" = deny ] && pass "#172 hook denies in the home directory: $c" || fail "#172 hook did not deny in the home directory: $c"
+  fresh; run_hook "$PRE" "$(wj /tmp "$T/h" "$c")"; [ "$(cxmap)" = deny ] && pass "#172 hook denies with workdir ~: $c" || fail "#172 hook did not deny with workdir ~: $c"
+  fresh; nj "$(cj "$T/h" "$c")"; [ "$RC" = 2 ] && grep -q 'seatbelt' "$T/nj-err" && pass "#172 hook, no jq, denies in the home directory: $c" || fail "#172 hook, no jq, did not deny: rc=$RC $c"
+  fresh; nj "$(wj /tmp "$T/h" "$c")"; [ "$RC" = 2 ] && grep -q 'seatbelt' "$T/nj-err" && pass "#172 hook, no jq, denies with workdir ~: $c" || fail "#172 hook, no jq, did not deny with workdir ~: rc=$RC $c"
+done
+fresh; mkdir -p "$T/h/proj"; run_hook "$PRE" "$(cj "$T/h/proj" 'rm -rf .[!.]*')"; [ "$(cxmap)" != deny ] && pass "#172 hook: rm -rf .[!.]* in a project runs" || fail "#172 hook denied rm -rf .[!.]* in a project"
+
 echo ""
 echo "degraded-mode tests: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
