@@ -170,6 +170,22 @@ _axonflow_in_cwd_protected() {
   _axonflow_protected_target "$_AXF_NP"
 }
 
+# _axonflow_start_cwd_v <dir>: the directory the call runs in, from the hook
+# input's cwd, as the start for _AXONFLOW_CWD. Only a plain absolute path is
+# taken: at most 4096 bytes, printable ASCII, no glob character. Anything
+# else (empty, relative, a line break, a name the no-jq reader decodes as
+# "?") leaves the directory unknown, the same with jq and without.
+_axonflow_start_cwd_v() {
+  local d="$1" LC_ALL=C
+  case "$d" in /*) ;; *) return 0 ;; esac
+  [ "${#d}" -le 4096 ] || return 0
+  case "$d" in *[!\ -~]*|*[\*\?\[]*) return 0 ;; esac
+  if _axonflow_norm_path_v "$d"; then
+    _AXONFLOW_CWD="$_AXF_NP"; _AXONFLOW_CWD_SHOWN="$_AXF_NP"
+    [ -z "${HOME:-}" ] || [ "$_AXF_NP" != "${HOME%/}" ] || _AXONFLOW_CWD_SHOWN="~"
+  fi
+}
+
 # _axonflow_cd_v <arg>: follows `cd <arg>` (a bare cd goes home): sets
 # _AXONFLOW_CWD to the absolute directory, and _AXONFLOW_CWD_SHOWN to it as
 # written (~, /Users, ~/x) for the reason. A directory that cannot be known
@@ -836,7 +852,7 @@ _axonflow_catastrophic_reason_depth() {
   # The directory a cd earlier in the command went to (_axonflow_cd_v): a
   # nested shell starts in its caller's, and its own cd does not leak back.
   local _AXONFLOW_CWD="${_AXONFLOW_CWD:-}" _AXONFLOW_CWD_SHOWN="${_AXONFLOW_CWD_SHOWN:-}"
-  [ "$depth" != 0 ] || { _AXONFLOW_CWD=""; _AXONFLOW_CWD_SHOWN=""; }
+  [ "$depth" != 0 ] || { _AXONFLOW_CWD=""; _AXONFLOW_CWD_SHOWN=""; _axonflow_start_cwd_v "${3:-}"; }
   # Past the config check's size budget, the hook asks (AXONFLOW_SLOW_RULE).
   if [ "${#cmd}" -gt "$AXONFLOW_CHECK_MAX_BYTES" ]; then printf '%s' "$AXONFLOW_SLOW_RULE"; return 0; fi
   # $IFS and ${IFS} split words like a space (rm${IFS}-rf${IFS}~).
@@ -1071,15 +1087,29 @@ axonflow_shell_command() {
   printf '%s' "$cmd"
 }
 
-# axonflow_catastrophic_reason <tool_name> <tool_input_json>: prints the
-# reason and returns 0 when the call is catastrophic. Only shell tools are
-# checked.
+# axonflow_catastrophic_reason <tool_name> <tool_input_json> [dir]: prints
+# the reason and returns 0 when the call is catastrophic. Only shell tools are
+# checked. dir is the directory the call runs in (the hook reads it with
+# AXONFLOW_JQ_CALL_DIR); relative targets are read from it.
 axonflow_catastrophic_reason() {
   local tool="$1" input="$2" cmd
   cmd=$(axonflow_shell_command "$tool" "$input") || return 1
   [ -n "$cmd" ] || return 1
-  _axonflow_catastrophic_reason_depth 0 "$cmd"
+  _axonflow_catastrophic_reason_depth 0 "$cmd" "${3:-}"
 }
+
+# The directory a shell call runs in, as jq reads it from the hook input: the
+# tool's workdir when it has one (joined to the top-level cwd when relative),
+# else the top-level cwd. A cwd or workdir that is not a string, is empty or
+# holds anything but printable ASCII (a line break, a NUL, a non-ASCII
+# letter) gives no directory; a workdir that cannot be used never falls back
+# to cwd. _axonflow_nojq_command_v reads the same, without jq.
+AXONFLOW_JQ_CALL_DIR='def ok: type == "string" and . != "" and (explode | all(. >= 32 and . <= 126));
+  (if (.cwd | ok) then .cwd else "" end) as $c
+  | if (.tool_input | type) == "object" and (.tool_input | has("workdir")) then
+      .tool_input.workdir as $w
+      | if ($w | ok) then (if ($w | startswith("/")) then $w elif $c != "" then $c + "/" + $w else "" end) else "" end
+    else $c end' 
 
 # Printed by axonflow_catastrophic_reason_nojq for a shell call whose command
 # it cannot read: the hook denies it as the person's to run (never allows).
@@ -1097,7 +1127,15 @@ AXONFLOW_UNREADABLE_RULE=__AXF_UNREADABLE__
 #     two documents), or its value not a plain string;
 #   - "cmd" and "command" together not exactly once as a key, at any depth,
 #     or the value not a string or an array of strings with only \" and \\
-#     escapes.
+#     escapes;
+#   - "cwd" more than once at the top level, or "workdir" more than once in
+#     tool_input.
+# It also reads the directory the call runs in into _AXF_DIR, as
+# AXONFLOW_JQ_CALL_DIR does with jq: tool_input's workdir (joined to the
+# top-level cwd when relative), else the cwd. A value that is not a string,
+# is empty, runs past 4096 bytes or holds anything but printable ASCII
+# (raw or as a \u escape) gives no directory, as with jq; \u0020-\u007e are
+# decoded.
 # One awk pass with RS = '"': each string, and each gap between strings, is
 # one record, and every step is linear in its record, so the whole read is
 # linear in the input. (In bash 3.2, ${x//...} and a substring per escape
@@ -1105,7 +1143,7 @@ AXONFLOW_UNREADABLE_RULE=__AXF_UNREADABLE__
 # the hook's timeout.) An array goes through _axonflow_argv_unwrap_v.
 _axonflow_nojq_command_v() {
   local input="$1" out rc
-  _AXF_CMD=""
+  _AXF_CMD=""; _AXF_DIR=""
   # The size cap before any pass over the input.
   [ "${#input}" -le $((AXONFLOW_CHECK_MAX_CMD_BYTES + 4096)) ] || return 3
   out=$(printf '%s' "$input" | LC_ALL=C awk '
@@ -1132,7 +1170,47 @@ _axonflow_nojq_command_v() {
       }
       printf "\047"
     }
+    # Brackets opened minus closed in the text between strings.
+    function br(g,    o) { o = g; return gsub(/[{[]/, "", o) - gsub(/[]}]/, "", g) }
+    # String k decoded as a directory: as jq decodes it, or DX when jq would
+    # give a name the seatbelt does not take (\u outside printable ASCII, a
+    # line break, past 4096 bytes). Exits 2 on an escape jq refuses.
+    function ddec(k,    r, p, out, n, i, parts, h, v) {
+      out = ""
+      for (r = SA[k]; r <= SB[k]; r++) {
+        p = R[r]
+        if (p ~ /[\t\r\n]/) exit 2
+        if (r < SB[k]) p = substr(p, 1, length(p) - 1) "\""
+        out = out p
+        # The cap is on the decoded name: keep up to 6 x 4096 + 6 raw bytes
+        # (one escape is at most 6), decode, then drop past 4096.
+        if (length(out) > 24582) return DX
+      }
+      gsub(/\\\\/, "\001", out)
+      n = split(out, parts, /\\u/)
+      out = parts[1]
+      for (i = 2; i <= n; i++) {
+        h = substr(parts[i], 1, 4)
+        if (h !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) exit 2
+        v = (index("0123456789abcdef", tolower(substr(h, 1, 1))) - 1) * 4096 + (index("0123456789abcdef", tolower(substr(h, 2, 1))) - 1) * 256 + (index("0123456789abcdef", tolower(substr(h, 3, 1))) - 1) * 16 + (index("0123456789abcdef", tolower(substr(h, 4, 1))) - 1)
+        if (v < 32 || v > 126) return DX
+        out = out sprintf("%c", v == 92 ? 1 : v) substr(parts[i], 5)
+      }
+      gsub(/\\n/, "\n", out); gsub(/\\t/, "\t", out); gsub(/\\r/, "\r", out)
+      gsub(/\\\//, "/", out); gsub(/\\b/, "\010", out); gsub(/\\f/, "\014", out)
+      if (index(out, "\\")) exit 2
+      gsub(/\001/, "\\", out)
+      if (out == "" || out ~ /[^ -~]/ || length(out) > 4096) return DX
+      return out
+    }
+    # The directory value of key k: decoded, or DX when it is not a string.
+    function dval(k,    g) {
+      g = substr(G[k], index(G[k], ":") + 1)
+      if (g !~ /^[ \t\r\n]*$/ || k + 1 > ns || G[k + 1] !~ /^[ \t\r\n]*[,}]/) return DX
+      return ddec(k + 1)
+    }
     END {
+      DX = "\002"
       if (cc || index(R[1], "\\")) exit 2
       # Strings k = 1..ns, records SA[k]..SB[k]; G[k] is the gap after one.
       ns = 0; i = 2
@@ -1145,13 +1223,22 @@ _axonflow_nojq_command_v() {
         if (index(G[ns], "\\")) exit 2
         i++
       }
-      nt = 0; nc = 0
+      nt = 0; nc = 0; nw = 0; nd = 0; ni = 0
+      # d: the depth of string k (1 = a top-level key); P2: the key whose
+      # object holds the depth-2 keys (the keys of tool_input).
+      d = br(R[1])
       for (k = 1; k <= ns; k++) {
-        if (G[k] !~ /^[ \t\r\n]*:/) continue
-        if (SA[k] != SB[k] || index(R[SA[k]], "\\")) exit 2
-        key = R[SA[k]]
-        if (key == "tool_name") { nt++; tk = k }
-        if (key == "cmd" || key == "command") { nc++; ck = k }
+        if (G[k] ~ /^[ \t\r\n]*:/) {
+          if (SA[k] != SB[k] || index(R[SA[k]], "\\")) exit 2
+          key = R[SA[k]]
+          if (key == "tool_name") { nt++; tk = k }
+          if (key == "cmd" || key == "command") { nc++; ck = k }
+          if (key == "cwd" && d == 1) { nw++; wk = k }
+          if (key == "workdir" && d == 2 && P2 == "tool_input") { nd++; dk = k }
+          if (key == "tool_input" && d == 1) ni++
+          if (d == 1 && G[k] ~ /^[ \t\r\n]*:[ \t\r\n]*[{]/) P2 = key
+        }
+        d += br(G[k])
       }
       if (nt != 1) exit 2
       g = substr(G[tk], index(G[tk], ":") + 1)
@@ -1160,6 +1247,19 @@ _axonflow_nojq_command_v() {
       if (index(tool, "\\") || tool ~ /[\t\r\n]/) exit 2
       if (tool != "Bash" && tool != "exec_command" && tool != "shell") exit 1
       if (nc != 1) exit 2
+      # jq takes the last of a duplicate key; this reader cannot tell which, so
+      # a second top-level cwd or tool_input, or a second workdir, is unreadable.
+      if (nw > 1 || nd > 1 || ni > 1) exit 2
+      cv = nw ? dval(wk) : DX
+      if (nd) {
+        wv = dval(dk)
+        if (wv == DX) dir = ""
+        else if (substr(wv, 1, 1) == "/") dir = wv
+        else if (cv != DX) dir = cv "/" wv
+        else dir = ""
+      } else dir = (cv == DX) ? "" : cv
+      gsub(/\047/, "\047\\\047\047", dir)
+      printf "\047%s\047\n", dir
       g = substr(G[ck], index(G[ck], ":") + 1)
       if (g ~ /^[ \t\r\n]*$/) {
         if (ck + 1 > ns || G[ck + 1] !~ /^[ \t\r\n]*[,}]/) exit 2
@@ -1176,6 +1276,8 @@ _axonflow_nojq_command_v() {
     }')
   rc=$?
   case "$rc" in 0) ;; 1) return 1 ;; *) return 2 ;; esac
+  # The first line is the directory, shell-quoted (it holds no line break).
+  eval "_AXF_DIR=${out%%$'\n'*}"; out="${out#*$'\n'}"
   case "$out" in
     "S "*) eval "_AXF_CMD=${out#S }" ;;
     "A "*) eval "set -- ${out#A }"; _axonflow_argv_unwrap_v "$@" ;;
@@ -1196,7 +1298,7 @@ axonflow_catastrophic_reason_nojq() {
   local rc
   _axonflow_nojq_command_v "$1"; rc=$?
   case "$rc" in
-    0) _axonflow_catastrophic_reason_depth 0 "$_AXF_CMD" ;;
+    0) _axonflow_catastrophic_reason_depth 0 "$_AXF_CMD" "$_AXF_DIR" ;;
     2) printf '%s' "$AXONFLOW_UNREADABLE_RULE"; return 0 ;;
     3) printf '%s' "$AXONFLOW_OVERSIZE_RULE"; return 0 ;;
     *) return 1 ;;

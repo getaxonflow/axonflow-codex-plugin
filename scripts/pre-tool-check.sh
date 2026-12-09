@@ -100,6 +100,9 @@ if command -v jq >/dev/null 2>&1; then
   TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // empty' 2>/dev/null)
   TOOL_INPUT=$(printf '%s' "$INPUT" | jq -c '.tool_input // {}' 2>/dev/null)
   HOOK_CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
+  # The directory the call runs in, for the seatbelt (rm -rf ., * and .. are
+  # read from it): the tool's workdir, else the cwd (AXONFLOW_JQ_CALL_DIR).
+  SEATBELT_DIR=$(printf '%s' "$INPUT" | jq -r "$AXONFLOW_JQ_CALL_DIR" 2>/dev/null) || SEATBELT_DIR=""
   HOOK_SESSION_ID=$(printf '%s' "$INPUT" | jq -r '.session_id // empty' 2>/dev/null | tr -d '\r\n')
   # The size cap comes first, before any per-word work (the allow-list
   # below included): a command over 64 KB, or with a word over 16 KB, is
@@ -122,7 +125,7 @@ if command -v jq >/dev/null 2>&1; then
   # 15-second timeout. A command too long or complex to check in it is never
   # allowed: Codex cannot ask, so it is the person's to run (OFF_REASON).
   _AXF_CHECK_T0=$SECONDS
-  SEATBELT_RULE=$(axonflow_catastrophic_reason "$TOOL_NAME" "$TOOL_INPUT") || SEATBELT_RULE=""
+  SEATBELT_RULE=$(axonflow_catastrophic_reason "$TOOL_NAME" "$TOOL_INPUT" "$SEATBELT_DIR") || SEATBELT_RULE=""
   SEATBELT_SLOW=""
   if [ "$SEATBELT_RULE" = "$AXONFLOW_SLOW_RULE" ]; then SEATBELT_RULE=""; SEATBELT_SLOW=1; fi
   if axonflow_seatbelt_off; then
