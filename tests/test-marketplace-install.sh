@@ -18,11 +18,11 @@ printf '%s\n' "$listing"
 printf '%s\n' "$listing" | grep -q 'axonflow@axonflow'
 codex plugin add axonflow@axonflow
 
-installed="$CODEX_HOME/plugins/cache/axonflow/axonflow/1.12.0"
+installed="$CODEX_HOME/plugins/cache/axonflow/axonflow/1.12.1"
 test -f "$installed/.codex-plugin/plugin.json"
 test -f "$installed/.mcp.json"
 test -f "$installed/hooks/hooks.json"
 test -x "$installed/scripts/pre-tool-check.sh"
 test -x "$installed/scripts/post-tool-audit.sh"
 test -f "$installed/skills/governance-status/SKILL.md"
-printf 'PASS: exact archive discovered and installed AxonFlow 1.12.0 with hooks, MCP, and skills\n'
+printf 'PASS: exact archive discovered and installed AxonFlow 1.12.1 with hooks, MCP, and skills\n'
