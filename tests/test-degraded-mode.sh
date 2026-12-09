@@ -1600,6 +1600,7 @@ wantj "" 'cwd ending in \u0008' '{"tool_name":"exec_command","tool_input":{"cmd"
 # the person's to run), never a guess at the directory.
 for j in '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},"cwd":"/a","cwd":"/b"}' \
          '{"tool_name":"exec_command","tool_input":{"cmd":"ls","workdir":"/a","workdir":"/b"}}' \
+         '{"tool_name":"exec_command","tool_input":{"workdir":"/tmp/x"},"tool_input":{"cmd":"rm -rf ."},"cwd":"/a"}' \
          '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},"c\u0077d":"/a"}' \
          '{"tool_name":"exec_command","tool_input":{"cmd":"ls","w\u006frkdir":"/a"}}' \
          '{"tool_name":"exec_command","tool_input":{"cmd":"ls"},"cwd":"/a\qb"}' \
@@ -1616,6 +1617,11 @@ for c in 'rm -rf .' 'rm -rf *' 'find . -delete'; do
   fresh; nj "$(cj "$T/h" "$c")"; [ "$RC" = 2 ] && grep -q 'seatbelt' "$T/nj-err" && pass "#166 hook, no jq, denies in the home directory: $c" || fail "#166 hook, no jq, did not deny: rc=$RC $c"
   fresh; nj "$(wj /tmp "$T/h" "$c")"; [ "$RC" = 2 ] && grep -q 'seatbelt' "$T/nj-err" && pass "#166 hook, no jq, denies with workdir ~: $c" || fail "#166 hook, no jq, did not deny with workdir ~: rc=$RC $c"
 done
+# A second top-level tool_input: jq takes the last one, so the no-jq reader
+# must not take the workdir from the first (#118 R3).
+DUPTI=$(jq -cn --arg d "$T/h" '{hook_event_name: "PreToolUse", tool_name: "exec_command", tool_input: {workdir: "/tmp/x"}, session_id: "s-166", cwd: $d}' | sed 's/}$/,"tool_input":{"cmd":"rm -rf ."}}/')
+fresh; run_hook "$PRE" "$DUPTI"; [ "$(cxmap)" = deny ] && pass "#166 hook denies a second tool_input in the home directory" || fail "#166 hook did not deny a second tool_input: $DUPTI"
+fresh; nj "$DUPTI"; [ "$RC" = 2 ] && pass "#166 hook, no jq, denies a second tool_input" || fail "#166 hook, no jq, allowed a second tool_input: rc=$RC $(cut -c1-160 "$T/nj-err")"
 fresh; mkdir -p "$T/h/proj"; run_hook "$PRE" "$(cj "$T/h/proj" 'rm -rf *')"; [ "$(cxmap)" != deny ] && pass "#166 hook: rm -rf * in a project runs" || fail "#166 hook denied rm -rf * in a project"
 fresh; mkdir -p "$T/h/proj"; run_hook "$PRE" "$(wj "$T/h" proj 'rm -rf *')"; [ "$(cxmap)" != deny ] && pass "#166 hook: rm -rf * with workdir proj runs" || fail "#166 hook denied rm -rf * with workdir proj"
 fresh; mkdir -p "$T/h/proj"; nj "$(wj "$T/h" proj 'rm -rf *')"; ! grep -q 'seatbelt' "$T/nj-err" && pass "#166 hook, no jq: rm -rf * with workdir proj is not the seatbelt's" || fail "#166 hook, no jq, denied rm -rf * with workdir proj"

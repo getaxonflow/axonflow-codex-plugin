@@ -1223,7 +1223,7 @@ _axonflow_nojq_command_v() {
         if (index(G[ns], "\\")) exit 2
         i++
       }
-      nt = 0; nc = 0; nw = 0; nd = 0
+      nt = 0; nc = 0; nw = 0; nd = 0; ni = 0
       # d: the depth of string k (1 = a top-level key); P2: the key whose
       # object holds the depth-2 keys (the keys of tool_input).
       d = br(R[1])
@@ -1235,6 +1235,7 @@ _axonflow_nojq_command_v() {
           if (key == "cmd" || key == "command") { nc++; ck = k }
           if (key == "cwd" && d == 1) { nw++; wk = k }
           if (key == "workdir" && d == 2 && P2 == "tool_input") { nd++; dk = k }
+          if (key == "tool_input" && d == 1) ni++
           if (d == 1 && G[k] ~ /^[ \t\r\n]*:[ \t\r\n]*[{]/) P2 = key
         }
         d += br(G[k])
@@ -1246,7 +1247,9 @@ _axonflow_nojq_command_v() {
       if (index(tool, "\\") || tool ~ /[\t\r\n]/) exit 2
       if (tool != "Bash" && tool != "exec_command" && tool != "shell") exit 1
       if (nc != 1) exit 2
-      if (nw > 1 || nd > 1) exit 2
+      # jq takes the last of a duplicate key; this reader cannot tell which, so
+      # a second top-level cwd or tool_input, or a second workdir, is unreadable.
+      if (nw > 1 || nd > 1 || ni > 1) exit 2
       cv = nw ? dval(wk) : DX
       if (nd) {
         wv = dval(dk)
